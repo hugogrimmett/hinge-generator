@@ -1003,8 +1003,9 @@ class BoxRenderer {
             pdf.setLineDashPattern([], 0);  // Reset dash
         };
         
-        // Coordinates from the bottom-left corner of the box, shown beside each pivot dot
-        const pivotLabel = (point) => `(${templateGenerator.format(point.x)}, ${templateGenerator.format(point.y)})`;
+        // Coordinates from the bottom-left corner of the closed lid, shown beside each pivot dot
+        const origin = this.geometry.getTemplateOrigin();
+        const pivotLabel = (point) => `(${templateGenerator.format(point.x - origin.x)}, ${templateGenerator.format(point.y - origin.y)})`;
         
         // Room on the right of each page for those labels, at the largest font size used
         pdf.setFontSize(8);
@@ -1031,7 +1032,7 @@ class BoxRenderer {
                 pdf.setDrawColor(40);
                 pdf.circle(p.x, p.y, radius, 'S');
                 
-                // Label with coordinates from the bottom-left corner of the box
+                // Label with coordinates from the bottom-left corner of the closed lid
                 pdf.setFontSize(fontSize);
                 pdf.setTextColor(color);
                 pdf.text(pivotLabel(point), p.x + radius * 2, p.y - radius * 2);
@@ -1071,18 +1072,28 @@ class BoxRenderer {
             pdf.setTextColor(40);  // Reset text color
         };
         
-        // The origin of the pivot coordinates: the bottom-left corner of the closed box and lid
-        const drawOrigin = (transform, fontSize = 8) => {
-            const p = transform({ x: 0, y: 0 });
-            const radius = 0.05;
-            pdf.setFillColor(0);
-            pdf.circle(p.x, p.y, radius, 'F');
+        // Coordinates of each corner of the closed box and lid, with a dot at the origin of the
+        // coordinates (the bottom-left corner of the closed lid). The close-up page shows only
+        // the corners on it. Corners are measured from the origin, so add it back to draw them.
+        const drawCorners = (transform, fontSize = 8, area = null) => {
+            const gap = 0.1;
             pdf.setFontSize(fontSize);
             pdf.setTextColor(0);
-            pdf.text('origin', p.x + radius * 2, p.y + radius * 2, { baseline: 'top' });
+            pdf.setFillColor(0);
+            for (const corner of templateGenerator.getCorners()) {
+                const x = corner.point.x + origin.x;
+                const y = corner.point.y + origin.y;
+                if (area && (x < area.minX || x > area.maxX || y < area.minY || y > area.maxY)) continue;
+                const p = transform({ x, y });
+                if (corner.isOrigin) pdf.circle(p.x, p.y, 0.05, 'F');
+                pdf.text(corner.text, p.x + (corner.right ? gap : -gap), p.y + (corner.above ? -gap : gap), {
+                    align: corner.right ? 'left' : 'right',
+                    baseline: corner.above ? 'bottom' : 'top'
+                });
+            }
             pdf.setTextColor(40);
         };
-
+        
         const drawScaleLine = (pageWidth, pageHeight, fontSize = 8) => {
             // Calculate scale length to fit within the page width
             const maxScaleLength = pageWidth - 2 * margin;
@@ -1151,8 +1162,7 @@ class BoxRenderer {
         drawClosedLidOutline(transformTemplate);
         drawPivotPoints(transformTemplate, page1FontSize);
         drawConnectionLines(transformTemplate, true, page1FontSize);
-        // This page shows only the area round the pivots, which may not include the origin
-        if (bounds.minX <= 0 && bounds.minY <= 0) drawOrigin(transformTemplate, page1FontSize);
+        drawCorners(transformTemplate, page1FontSize, bounds);
         drawScaleLine(page1Width, page1Height, page1FontSize);
         
         // Page 2: Measurements, on A4
@@ -1213,7 +1223,7 @@ class BoxRenderer {
         drawClosedLidOutline(transformFullTemplate);
         drawPivotPoints(transformFullTemplate, fullTemplateFontSize);
         drawConnectionLines(transformFullTemplate, true, fullTemplateFontSize);
-        drawOrigin(transformFullTemplate, fullTemplateFontSize);
+        drawCorners(transformFullTemplate, fullTemplateFontSize);
         drawScaleLine(fullTemplateWidth, fullTemplateHeight, fullTemplateFontSize);
         
         const zip = new JSZip();

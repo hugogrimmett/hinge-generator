@@ -1131,37 +1131,37 @@ class BoxGeometry {
         }
     }
 
-    // Everything needed to build the hinge, for the template exports.
-    // All points are in the model frame: origin at the bottom-left corner of the box
-    // as drawn, x to the right (towards the back), y up. Lid pivots are also given
-    // relative to the top-left corner of the closed lid, so the lid can be marked out on its own.
+    // The bottom-left corner of the closed lid, which all template measurements are taken from.
+    // It is the bottom-left corner of the box too, unless the lid's end is a triangle.
+    getTemplateOrigin() {
+        const left = this.getClosedLidVertices().filter(v => Math.abs(v.x) < 1e-9);
+        return { x: 0, y: Math.min(...left.map(v => v.y)) };
+    }
+
+    // Everything needed to build the hinge, for the template exports. All points are measured
+    // from the bottom-left corner of the closed lid, with x to the right (towards the back) and y up.
     getMeasurements() {
-        const lidCorner = {x: 0, y: this.height};
-        const fromLidCorner = (p) => ({
-            right: p.x - lidCorner.x,
-            down: lidCorner.y - p.y
-        });
+        const origin = this.getTemplateOrigin();
+        const fromOrigin = (p) => ({ x: p.x - origin.x, y: p.y - origin.y });
 
         return {
+            origin,
             height: this.height,
             width: this.width,
             depth: this.depth,
             angleDegrees: this.closedAngle * 180 / Math.PI,
             gap: this.gap,
-            boxVertices: this.getBoxVertices(),
-            lidVertices: this.getClosedLidVertices(),
-            lidCorner,
+            boxVertices: this.getBoxVertices().map(fromOrigin),
+            lidVertices: this.getClosedLidVertices().map(fromOrigin),
             pivots: {
                 red: {
-                    box: {...this.redBoxPoint},
-                    lid: {...this.redClosedPoint},
-                    lidFromCorner: fromLidCorner(this.redClosedPoint),
+                    box: fromOrigin(this.redBoxPoint),
+                    lid: fromOrigin(this.redClosedPoint),
                     boxPivotOutside: this.isBoxPivotOutside('red')
                 },
                 blue: {
-                    box: {...this.blueBoxPoint},
-                    lid: {...this.blueClosedPoint},
-                    lidFromCorner: fromLidCorner(this.blueClosedPoint),
+                    box: fromOrigin(this.blueBoxPoint),
+                    lid: fromOrigin(this.blueClosedPoint),
                     boxPivotOutside: this.isBoxPivotOutside('blue')
                 }
             },

@@ -190,3 +190,18 @@ test('moving a lid pivot keeps its rod the same length to the closed and open pi
         assert.ok(Math.abs(closed - open) < 1e-9, `${color}: ${closed} to closed, ${open} to open`);
     }
 });
+
+test('template measurements are all taken from the bottom-left corner of the closed lid', () => {
+    // A lid with a triangular end, whose bottom-left corner is above the box's
+    const g = makeDesign({ height: 30, width: 40, depth: 15, alphaDeg: 30, gap: 1, rcx: 3, rcy: 25, bcx: 8, bcy: 28, rbd: -6, bbd: 6 });
+    const lidCorner = { x: 0, y: 30 - 15 * Math.tan(Math.PI / 6) };
+    const m = g.getMeasurements();
+    assert.ok(Math.abs(m.pivots.red.lid.y - (25 - lidCorner.y)) < 1e-9);
+    assert.ok(m.lidVertices.some(v => Math.abs(v.x) < 1e-9 && Math.abs(v.y) < 1e-9));
+    const text = new TemplateGenerator(g, 'cm').getMeasurementsText();
+    assert.match(text, /bottom-left corner\nof the closed lid/);
+    assert.doesNotMatch(text, /right|down/);
+    // Where the lid's end is not a triangle, that is the bottom-left corner of the box as well
+    const origin = makeDesign(designs.steve).getTemplateOrigin();
+    assert.ok(origin.x === 0 && origin.y === 0);
+});

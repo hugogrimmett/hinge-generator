@@ -5,11 +5,12 @@ class TemplateGenerator {
         this.unitName = { mm: 'mm', cm: 'cm', in: 'inches' }[units];
         this.measurements = geometry.getMeasurements();
 
-        // Marks are drawn at a fixed printed size, whatever the size of the box
-        const mmPerUnit = { mm: 1, cm: 10, in: 25.4 }[units];
-        this.lineWidth = 0.3 / mmPerUnit;
-        this.markerRadius = 1.5 / mmPerUnit;
-        this.textHeight = 3 / mmPerUnit;
+        // Marks and text are sized in proportion to the box, so they keep clear of each other
+        // and the drawing looks the same whatever the size of the box or the unit
+        const size = Math.max(this.measurements.height, this.measurements.width);
+        this.lineWidth = size * 0.001;
+        this.markerRadius = size * 0.008;
+        this.textHeight = size * 0.018;
         this.decimals = { mm: 1, cm: 2, in: 3 }[units];
 
         this.colors = { red: '#E63946', blue: '#457B9D', box: '#282828', lid: '#787878' };
@@ -38,7 +39,6 @@ class TemplateGenerator {
         const m = this.measurements;
         const pad = (text, width) => text.padStart(width);
         const xy = (p) => `${pad(this.format(p.x), 9)} ${pad(this.format(p.y), 9)}`;
-        const fromCorner = (p) => `${pad(this.format(p.right), 9)} right ${pad(this.format(p.down), 9)} down`;
 
         const note = this.getOutsideBoxPivotNote();
 
@@ -48,19 +48,13 @@ class TemplateGenerator {
             `Height ${this.format(m.height)}, depth ${this.format(m.width)}, lid depth ${this.format(m.depth)}, alpha ${m.angleDegrees.toFixed(1)}\u00B0, gap ${this.format(m.gap)}`,
             '',
             'Pivot centres, measured from the bottom-left corner',
-            'of the closed box (box and lid together):',
+            'of the closed lid:',
             '',
             `                    x         y`,
             `Red, box     ${xy(m.pivots.red.box)}`,
             `Blue, box    ${xy(m.pivots.blue.box)}`,
             `Red, lid     ${xy(m.pivots.red.lid)}`,
             `Blue, lid    ${xy(m.pivots.blue.lid)}`,
-            '',
-            'Lid pivot centres, measured from the top-left',
-            'corner of the closed lid:',
-            '',
-            `Red, lid     ${fromCorner(m.pivots.red.lidFromCorner)}`,
-            `Blue, lid    ${fromCorner(m.pivots.blue.lidFromCorner)}`,
             '',
             'Rod lengths, centre to centre:',
             '',
@@ -98,6 +92,34 @@ class TemplateGenerator {
         return Array.from({ length: count }, (_, k) => lidVertices[(shared + 1 + k) % count]);
     }
 
+    // Every corner of the closed box and lid, once each, with where its coordinates label goes.
+    // Labels sit outside the outline at its four outer corners, and inside it elsewhere, so they
+    // stay clear of each other and of the page edge on the left.
+    getCorners() {
+        const m = this.measurements;
+        const near = (a, b) => Math.abs(a - b) < 1e-9;
+        const corners = [];
+        for (const p of [...m.boxVertices, ...m.lidVertices]) {
+            if (!corners.some(c => near(c.x, p.x) && near(c.y, p.y))) corners.push(p);
+        }
+
+        const top = Math.max(...corners.map(p => p.y));
+        const bottom = Math.min(...corners.map(p => p.y));
+
+        return corners.map(p => {
+            const onSide = near(p.x, 0) || near(p.x, m.width);
+            const isOrigin = near(p.x, 0) && near(p.y, 0);
+            const xy = `(${this.format(p.x)}, ${this.format(p.y)})`;
+            return {
+                point: { x: p.x, y: p.y },
+                text: isOrigin ? `origin ${xy}` : xy,
+                isOrigin,
+                right: !near(p.x, m.width),
+                above: (near(p.y, top) && onSide) || (near(p.y, bottom) && !onSide)
+            };
+        });
+    }
+
     // Labels shared by the DXF and SVG; each is placed by its baseline-left corner
     getLabels() {
         const m = this.measurements;
@@ -121,7 +143,18 @@ class TemplateGenerator {
             };
         };
 
+        const offset = this.textHeight * 0.4;
+        const cornerLabel = (corner) => ({
+            text: corner.text,
+            at: {
+                x: corner.right ? corner.point.x + offset : corner.point.x - offset - this.textWidth(corner.text),
+                y: corner.above ? corner.point.y + offset : corner.point.y - offset - this.textHeight
+            },
+            color: 'box'
+        });
+
         return [
+            ...this.getCorners().map(cornerLabel),
             pivotLabel('Red box', m.pivots.red.box),
             pivotLabel('Blue box', m.pivots.blue.box),
             pivotLabel('Red lid', m.pivots.red.lid),
@@ -161,7 +194,7 @@ class TemplateGenerator {
         const lineSpacing = this.textHeight * 1.5;
         const titleLines = [
             `Hinge template, 1:1, units ${this.unitName}.`,
-            'Origin: bottom-left corner of the closed box and lid.',
+            'Origin: bottom-left corner of the closed lid.',
             'The lid outline leaves out the edge it shares with the box.',
             this.getOutsideBoxPivotNote()
         ].filter(Boolean).map((text, i) => ({ text, at: { x: minX, y: minY - lineSpacing * (i + 2) } }));
@@ -224,6 +257,9 @@ class TemplateGenerator {
         add(9, '$INSUNITS', 70, { mm: 4, cm: 5, in: 1 }[this.units]);
         add(9, '$EXTMIN', 10, n(bounds.minX), 20, n(bounds.minY), 30, n(0));
         add(9, '$EXTMAX', 10, n(bounds.maxX), 20, n(bounds.maxY), 30, n(0));
+        // Drawing limits (the page) around the whole drawing
+        add(9, '$LIMMIN', 10, n(bounds.minX), 20, n(bounds.minY));
+        add(9, '$LIMMAX', 10, n(bounds.maxX), 20, n(bounds.maxY));
         add(0, 'ENDSEC');
 
         // Tables: line type and layers
@@ -256,6 +292,8 @@ class TemplateGenerator {
             }
         }
 
+        // A small circle marks the origin
+        add(0, 'CIRCLE', 8, 'LABELS', 10, n(0), 20, n(0), 30, n(0), 40, n(this.markerRadius / 2));
         for (const label of this.getLabels()) {
             text('LABELS', label.at, label.text, aci[label.color]);
         }
@@ -313,6 +351,8 @@ class TemplateGenerator {
         }
 
         parts.push(`  <g id="labels" stroke="none" font-family="Helvetica, Arial, sans-serif" font-size="${n(this.textHeight)}">`);
+        const origin = tx({ x: 0, y: 0 });
+        parts.push(`    <circle cx="${n(origin.x)}" cy="${n(origin.y)}" r="${n(this.markerRadius / 2)}" fill="${this.colors.box}"/>`);
         for (const label of this.getLabels()) {
             parts.push(text(label.at, label.text, this.colors[label.color]));
         }
