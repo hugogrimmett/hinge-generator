@@ -12,25 +12,37 @@ Project plan:
 - Allow the user to create a template which allows them to test or build this hinge design. The template should be at least a to-scale PDF that indicates (a) the positions of the 4-bar linkage pivot points relative to the box and lid, and (b) the lenghts of the input and output rods.
 - As an extension, offer the generation of a file that can be given to a 3D printer to test the hinge mechanism prior to box manufacture.
 
-## Features to Add
-
+## Features to add
 
 - [ ] Better legibility on "open lid" and "closed lid" text
-- [ ] Animation restarts when scrolling - looks ungraceful
+- [x] Animation restarts when scrolling - looks ungraceful
 - [ ] Lock the pivot points in proportionally to the lid when changing the box parameters
-- [ ] Throw a canvas warning when minDistFromShortLinkToTallPivot is close to zero
-- [ ] Check for collisions and minDistFromShortLinkToTallPivot issues instantly when config is changed, rather than waiting for animation to finish
+- [ ] Throw a canvas warning when the lower rod comes close to the other rod's pivots
+- [x] Check for collisions and rod-to-pivot clearance instantly when config is changed, rather than waiting for animation to finish
 - [ ] Throw a warning if input or output link are colinear with the follower, since this leads to linkage instability
 
- 
-Interesting case where box rotates the wrong way: http://localhost:8000/?height=30&width=40&depth=15&alpha=75&gap=6&redBoxX=28.04&redBoxY=20.64&redClosedX=8.09&redClosedY=19.49&blueBoxX=15.90&blueBoxY=39.63&blueClosedX=10.03&blueClosedY=29.20
+## Running it
 
+Run `./launch_site.sh`, which serves the folder at http://localhost:8000.
 
-Collision test case: http://localhost:8000/?height=30&width=40&depth=10&alpha=75&gap=1&redBoxX=21.86&redBoxY=27.51&redClosedX=6.76&redClosedY=17.91&blueBoxX=24.29&blueBoxY=23.07&blueClosedX=2.41&blueClosedY=18.17
+In the page, "Depth" is `width` in the code and the URL, and "Lid depth" is `depth`.
 
+## Tests
 
-http://localhost:8000/?height=30.000&width=40.000&depth=10.000&alpha=1.309&gap=1.000&rcx=3.333&rcy=20.000&bcx=5.000&bcy=26.667&rbd=-3.000&bbd=3.000
+The geometry, measurements and STL pin layout have tests that run in Node, with no packages to install:
 
-http://localhost:8000/?height=30.000&width=40.000&depth=10.000&alpha=1.309&gap=1.000&rcx=3.333&rcy=20.000&bcx=5.000&bcy=26.667&rbd=-3.000&bbd=3.000
+```
+node --test tests/
+```
 
-This one can't be manufactured because the rod collides with the axle: https://grimmett.io/hinge-generator/?height=35.000&width=50.000&depth=21.000&alpha=1.309&gap=1.000&rcx=16.313&rcy=24.138&bcx=4.861&bcy=31.641&rbd=-5.063&bbd=2.693
+## Test cases
+
+Box rotates the wrong way (and collides): http://localhost:8000/?height=30.000&width=40.000&depth=15.000&alphaDeg=75.000&gap=6.000&rcx=8.090&rcy=19.490&bcx=10.030&bcy=29.200&rbd=-14.474&bbd=9.693
+
+Collision: http://localhost:8000/?height=30.000&width=40.000&depth=10.000&alphaDeg=75.000&gap=1.000&rcx=6.760&rcy=17.910&bcx=2.410&bcy=18.170&rbd=-3.431&bbd=-8.424
+
+Default design: http://localhost:8000/?height=30.000&width=40.000&depth=10.000&alphaDeg=75.000&gap=1.000&rcx=2.500&rcy=15.000&bcx=5.000&bcy=26.667&rbd=-6.000&bbd=6.000
+
+This one can't be manufactured because the rod collides with the axle: https://grimmett.io/hinge-generator/?height=35.000&width=50.000&depth=21.000&alphaDeg=75.000&gap=1.000&rcx=16.313&rcy=24.138&bcx=4.861&bcy=31.641&rbd=-5.063&bbd=2.693
+
+Links made before December 2026 save the angle as `alpha` in radians; they still load.

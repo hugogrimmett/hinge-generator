@@ -19,7 +19,6 @@
     <title>Toolbox Hinge Generator</title>
     <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
     <script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js"></script>
-    <script src="https://cdnjs.cloudflare.com/ajax/libs/mathjs/11.8.0/math.min.js"></script>
     <link rel="stylesheet" href="styles.css">
 
     <link rel="shortcut icon" href="../images/favicon-144x144.png" type="image/x-icon" />
@@ -34,7 +33,7 @@
         <div class="header">
             <h1>Toolbox Hinge Generator</h1>
             <p><a href="https://www.youtube.com/watch?v=7m2cpPN0cE0" target="_blank">Inspired by Laura Kampf</a>, this app allows you to design a hinge that allows the lid of a box to swing open and land on top, proudly displaying its contents. The mechanism is based on a <a href="https://dynref.engr.illinois.edu/aml.html" target="_blank">four bar linkage</a>.</p>
-            <p>Once you have a hinge that you like, 3D print a model to test its motion, or generate a 1:1 template PDF to help manufacture it!</p>
+            <p>Once you have a hinge that you like, 3D print a model to test its motion, or download a 1:1 template (PDF, DXF and SVG) to help manufacture it!</p>
             <p>Created by Hugo Grimmett and Geoffrey Grimmett, March 2025</p>
         </div>
         <div class="content">
@@ -62,7 +61,7 @@
                 
                 <div class="control-group">
                     <label for="alphaSlider">Alpha (&deg;):</label>
-                    <input type="range" id="alphaSlider" min="0" max="90" value="75">
+                    <input type="range" id="alphaSlider" min="1" max="90" value="75">
                     <input type="number" id="alphaInput" value="75">
                 </div>
                 
@@ -72,13 +71,12 @@
                     <input type="number" id="gapInput" value="1">
                 </div>
                 
-                <!-- don't remove the following block of commented-out code-->
-                <!-- <div class="control-group">
+                <div class="control-group">
                     <label>
                         <input type="checkbox" id="constrainLinkLengths">
                         Equal hinge link lengths
                     </label>
-                </div> -->
+                </div>
 
                 <div class="output-controls">
                     <div class="units-selector">
@@ -88,7 +86,7 @@
                         <label><input type="radio" name="units" value="in"> in</label>
                     </div>
                     
-                    <button id="generateTemplateButton" class="full-width-button">Generate Template PDF</button>
+                    <button id="generateTemplateButton" class="full-width-button">Download template</button>
                     
                     <button id="advancedSettingsToggle" class="toggle-button">
                         <span class="toggle-text">Advanced STL Settings</span>
@@ -171,7 +169,7 @@
                 </div>
                 <div class="modal-footer">
                     <button id="cancelButton" class="modal-button primary">Cancel</button>
-                    <button id="generateButton" class="modal-button secondary">Generate STLs</button>
+                    <button id="generateButton" class="modal-button secondary">Continue</button>
                 </div>
             </div>
         </div>
@@ -181,42 +179,17 @@
         <script src="https://cdnjs.cloudflare.com/ajax/libs/jszip/3.10.1/jszip.min.js"></script>
         <script src="https://cdnjs.cloudflare.com/ajax/libs/FileSaver.js/2.0.5/FileSaver.min.js"></script>
         <script src="stl-generator.js"></script>
+        <script src="template-generator.js"></script>
         <script>
             // Wait for DOM to be ready
             let boxRenderer;
             
             document.addEventListener('DOMContentLoaded', () => {
-                // Initialize visualization
-                const canvas = document.getElementById('canvas');
-                const container = canvas.parentElement;
-                const controls = document.querySelector('.controls');
-                
                 // Wait for next frame to ensure controls are rendered
                 requestAnimationFrame(() => {
-                    // Set canvas size based on device and layout
-                    const isMobile = window.innerWidth <= 768;
-                    const controlsHeight = controls.offsetHeight;
-                    
-                    // Always use the controls height as reference, even in mobile layout
-                    canvas.height = controlsHeight;
-                    canvas.width = Math.floor(controlsHeight * 0.7);  // Portrait aspect ratio
-                    
-                    // Scale canvas to fit container while maintaining aspect ratio
-                    const containerWidth = container.clientWidth;
-                    const containerHeight = container.clientHeight;
-                    const containerRatio = containerWidth / containerHeight;
-                    const canvasRatio = canvas.width / canvas.height;
-                    
-                    if (containerRatio > canvasRatio) {
-                        canvas.style.height = containerHeight + 'px';
-                        canvas.style.width = (containerHeight * canvasRatio) + 'px';
-                    } else {
-                        canvas.style.width = containerWidth + 'px';
-                        canvas.style.height = (containerWidth / canvasRatio) + 'px';
-                    }
-                    
-                    // Force a reflow to ensure canvas dimensions are updated
-                    canvas.getBoundingClientRect();
+                    // sizeCanvas() leaves the drawing size in canvas.width and canvas.height,
+                    // which the renderer reads and then takes over
+                    sizeCanvas();
                     
                     loadFromUrl();
                     
@@ -224,6 +197,38 @@
                     setupControls();
                 });
             });
+            
+            // Fit the canvas to its container, and return its drawing size
+            function sizeCanvas() {
+                const canvas = document.getElementById('canvas');
+                const container = canvas.parentElement;
+                const controls = document.querySelector('.controls');
+                
+                // Always use the controls height as reference, even in mobile layout
+                const height = controls.offsetHeight;
+                const width = Math.floor(height * 0.7);  // Portrait aspect ratio
+                
+                // Size the canvas before measuring the container, which in the mobile layout
+                // is only as tall as the canvas
+                canvas.width = width;
+                canvas.height = height;
+                
+                // Scale canvas to fit container while maintaining aspect ratio
+                const containerWidth = container.clientWidth;
+                const containerHeight = container.clientHeight;
+                const containerRatio = containerWidth / containerHeight;
+                const canvasRatio = width / height;
+                
+                if (containerRatio > canvasRatio) {
+                    canvas.style.height = containerHeight + 'px';
+                    canvas.style.width = (containerHeight * canvasRatio) + 'px';
+                } else {
+                    canvas.style.width = containerWidth + 'px';
+                    canvas.style.height = (containerWidth / canvasRatio) + 'px';
+                }
+                
+                return { width, height };
+            }
             
             // Helper function to update URL with current state
             function updateUrl() {
@@ -233,7 +238,7 @@
                 params.set('height', boxRenderer.geometry.height.toFixed(3));
                 params.set('width', boxRenderer.geometry.width.toFixed(3));
                 params.set('depth', boxRenderer.geometry.depth.toFixed(3));
-                params.set('alpha', boxRenderer.geometry.closedAngle.toFixed(3));
+                params.set('alphaDeg', (boxRenderer.geometry.closedAngle * 180 / Math.PI).toFixed(3));
                 params.set('gap', boxRenderer.geometry.gap.toFixed(3));
                 
                 // Save closed points coordinates
@@ -254,23 +259,40 @@
                 const urlParams = new URLSearchParams(window.location.search);
                 const params = {};
                 
-                // Load box dimensions and angle
+                // The angle is saved as alphaDeg, in degrees. Older links saved alpha in radians
+                // (or in degrees, before April 2025); no realistic angle in degrees is below 2.
+                const readAlpha = () => {
+                    if (urlParams.get('alphaDeg') !== null) return urlParams.get('alphaDeg');
+                    const alpha = parseFloat(urlParams.get('alpha'));
+                    if (isNaN(alpha)) return null;
+                    return String(alpha < 2 ? alpha * 180 / Math.PI : alpha);
+                };
+                
+                // Load box dimensions and angle into the inputs, so that setupControls()
+                // and updateVisualization() rebuild the same box rather than the defaults.
+                // Values are kept within the slider ranges, as typed values are.
                 ['height', 'width', 'depth', 'alpha', 'gap'].forEach(param => {
-                    const value = urlParams.get(param);
-                    if (value !== null) {
-                        params[param] = parseFloat(value);
+                    const value = param === 'alpha' ? readAlpha() : urlParams.get(param);
+                    if (value !== null && !isNaN(parseFloat(value))) {
+                        const slider = document.getElementById(param + 'Slider');
+                        const clamped = Math.max(parseFloat(slider.min), Math.min(parseFloat(slider.max), parseFloat(value)));
+                        document.getElementById(param + 'Input').value = Number(clamped.toFixed(3));
                     }
+                });
+                limitLidDepth();
+                ['height', 'width', 'depth', 'alpha', 'gap'].forEach(param => {
+                    params[param] = parseFloat(document.getElementById(param + 'Input').value);
                 });
                 
                 // Create renderer with URL parameters if present, otherwise use defaults
                 const canvas = document.getElementById('canvas');
                 boxRenderer = new BoxRenderer(
                     canvas,
-                    params.height || parseFloat(document.getElementById('heightInput').value),
-                    params.width || parseFloat(document.getElementById('widthInput').value),
-                    params.depth || parseFloat(document.getElementById('depthInput').value),
-                    params.alpha || parseFloat(document.getElementById('alphaInput').value),
-                    params.gap || parseFloat(document.getElementById('gapInput').value)
+                    params.height,
+                    params.width,
+                    params.depth,
+                    params.alpha,
+                    params.gap
                 );
                 
                 // First set the closed points
@@ -317,85 +339,47 @@
             
             // Helper function to setup all controls
             function setupControls() {
-                const controls = [
-                    { name: 'Height', min: 1, max: 200 },
-                    { name: 'Width', min: 1, max: 200 },
-                    { name: 'Depth', min: 1, max: 200 },
-                    { name: 'Alpha', min: 0, max: 90 },
-                    { name: 'Gap', min: 0, max: 50 }
-                ];
-                
-                controls.forEach(control => {
-                    const slider = document.getElementById(control.name.toLowerCase() + 'Slider');
-                    const input = document.getElementById(control.name.toLowerCase() + 'Input');
+                ['height', 'width', 'depth', 'alpha', 'gap'].forEach(name => {
+                    const slider = document.getElementById(name + 'Slider');
+                    const input = document.getElementById(name + 'Input');
                     
-                    if (slider && input) {
-                        // Set initial values
-                        input.value = slider.value;
-                        
-                        slider.addEventListener('input', () => {
-                            const value = parseFloat(slider.value);
-                            input.value = value;
-                            updateVisualization();
-                        });
-                        
-                        input.addEventListener('change', () => {
-                            let value = parseFloat(input.value);
-                            value = Math.max(control.min, Math.min(control.max, value));
-                            input.value = value;
-                            slider.value = value;
-                            updateVisualization();
-                        });
-                    }
-                });
-                
-                // Add animation control
-                const animateButton = document.getElementById('animateButton');
-                if (animateButton) {
-                    animateButton.addEventListener('click', () => {
-                        if (boxRenderer.geometry.isAnimating) {
-                            boxRenderer.geometry.stopAnimation();
-                            animateButton.textContent = 'Animate';
-                        } else {
-                            boxRenderer.geometry.startAnimation();
-                            animateButton.textContent = 'Stop';
-                            boxRenderer.animate();
-                        }
+                    // Set initial values (the input may have been loaded from the URL)
+                    slider.value = input.value;
+                    
+                    slider.addEventListener('input', () => {
+                        const value = parseFloat(slider.value);
+                        input.value = value;
+                        updateVisualization();
                     });
-                }
+                    
+                    input.addEventListener('change', () => {
+                        let value = parseFloat(input.value);
+                        if (isNaN(value)) value = parseFloat(slider.value);
+                        value = Math.max(parseFloat(slider.min), Math.min(parseFloat(slider.max), value));
+                        input.value = value;
+                        slider.value = value;
+                        updateVisualization();
+                    });
+                });
                 
                 // Force initial update with current values
                 updateVisualization();
             }
             
+            // The lid can be no deeper than the box, or it would stick out past the box's front.
+            // Making the box shallower than the lid pulls the lid depth down with it.
+            function limitLidDepth() {
+                const width = parseFloat(document.getElementById('widthInput').value);
+                const depthInput = document.getElementById('depthInput');
+                if (parseFloat(depthInput.value) > width) {
+                    depthInput.value = width;
+                    document.getElementById('depthSlider').value = width;
+                }
+            }
+            
             // Helper function to update visualization
             function updateVisualization() {
-                const canvas = document.getElementById('canvas');
-                const container = canvas.parentElement;
-                const controls = document.querySelector('.controls');
-                
-                // Set canvas size based on device and layout
-                const isMobile = window.innerWidth <= 768;
-                const controlsHeight = controls.offsetHeight;
-                
-                // Always use the controls height as reference, even in mobile layout
-                canvas.height = controlsHeight;
-                canvas.width = Math.floor(controlsHeight * 0.7);  // Portrait aspect ratio
-                
-                // Scale canvas to fit container while maintaining aspect ratio
-                const containerWidth = container.clientWidth;
-                const containerHeight = container.clientHeight;
-                const containerRatio = containerWidth / containerHeight;
-                const canvasRatio = canvas.width / canvas.height;
-                
-                if (containerRatio > canvasRatio) {
-                    canvas.style.height = containerHeight + 'px';
-                    canvas.style.width = (containerHeight * canvasRatio) + 'px';
-                } else {
-                    canvas.style.width = containerWidth + 'px';
-                    canvas.style.height = (containerWidth / canvasRatio) + 'px';
-                }
-                
+                limitLidDepth();
                 // Update renderer with new parameters
                 const params = {
                     height: parseFloat(document.getElementById('heightInput').value),
@@ -417,41 +401,19 @@
                 updateUrl();
             }
             
-            // Add resize handler
+            // On resize, fit the canvas again and redraw, without rebuilding the design
             let resizeTimeout;
-            let lastInnerHeight = window.innerHeight;
-            
-            function handleViewportChange() {
-                const heightDiff = Math.abs(window.innerHeight - lastInnerHeight);
-                // Only update if height change is significant (address bar show/hide)
-                if (heightDiff > 50) {
-                    lastInnerHeight = window.innerHeight;
-                    return;  // Skip visualization update for address bar changes
-                }
-                updateVisualization();
-            }
-            
             window.addEventListener('resize', () => {
                 clearTimeout(resizeTimeout);
-                resizeTimeout = setTimeout(handleViewportChange, 250);
+                resizeTimeout = setTimeout(() => {
+                    if (!boxRenderer) return;
+                    const size = sizeCanvas();
+                    boxRenderer.setCanvasSize(size.width, size.height);
+                    boxRenderer.draw();
+                }, 250);
             });
             
-            // Handle scroll-induced viewport changes on mobile
-            window.addEventListener('scroll', () => {
-                clearTimeout(resizeTimeout);
-                resizeTimeout = setTimeout(handleViewportChange, 250);
-            }, { passive: true });
-            
-            // Add visibility change handler
-            document.addEventListener('visibilitychange', () => {
-                if (document.visibilityState === 'hidden' && boxRenderer.geometry.isAnimating) {
-                    // Just stop the animation when tab becomes hidden
-                    boxRenderer.stopAnimation();
-                } else if (document.visibilityState === 'visible' && boxRenderer.geometry.isAnimating) {
-                    // Start animation if it was running before
-                    boxRenderer.startAnimation();
-                }
-            });
+            // No need to pause the animation in a hidden tab: browsers stop animation frames there
             
             // Helper function to update GitHub issue link
             function updateGithubIssueLink() {
@@ -494,144 +456,55 @@
                 
                 
                 // Check if there are any collisions in the current animation
-                if (boxRenderer.geometry.totalCollisionPoints.size > 0) {
+                if (boxRenderer.geometry.getCollisionPoints().size > 0) {
                     warnings.push("The lid collides with the box during opening/closing. Adjust the pivot points to prevent collision.");
                 }
                 
-                // Check if the box and lid pivots are too close to the edges
-                // Get the box pivot points
-                const boxPivotPoints = [
-                    boxRenderer.geometry.redBoxPoint, 
-                    boxRenderer.geometry.blueBoxPoint
-                ];
+                // The design is in the chosen unit and the printed parts are in mm, so convert
+                // every distance taken from the design to mm before comparing
+                const geometry = boxRenderer.geometry;
+                const toMm = generator.scaleFactor;
+                const lower = geometry.getLowerRodColor();
+                const upper = lower === 'red' ? 'blue' : 'red';
                 
-                // Get the lid pivot points
-                const lidPivotPoints = [
-                    boxRenderer.geometry.redClosedPoint, 
-                    boxRenderer.geometry.blueClosedPoint
-                ];
-                
-                // Get the lid vertices
-                const lidVertices = boxRenderer.geometry.getClosedLidVertices();
-                
-                // Calculate minimum distances from pivot points to lid edges
-                let topMinDistance = Infinity;
-                let bottomMinDistance = Infinity;
-                
-                // Determine which pivot is on top
-                const isRedOnTop = boxRenderer.geometry.redClosedPoint.y > boxRenderer.geometry.blueClosedPoint.y;
-                const topLidPoint = isRedOnTop ? boxRenderer.geometry.redClosedPoint : boxRenderer.geometry.blueClosedPoint;
-                const bottomLidPoint = isRedOnTop ? boxRenderer.geometry.blueClosedPoint : boxRenderer.geometry.redClosedPoint;
-                
-                // Check each lid edge
-                for (let i = 0; i < lidVertices.length; i++) {
-                    const start = lidVertices[i];
-                    const end = lidVertices[(i + 1) % lidVertices.length];
-                    
-                    // Skip the bottom edge (where the hinge is)
-                    if (start.y === 0 && end.y === 0) continue;
-                    
-                    // Calculate distance from top pivot to this edge
-                    const topDist = distanceToLineSegment(topLidPoint, start, end);
-                    
-                    // Calculate distance from bottom pivot to this edge
-                    const bottomDist = distanceToLineSegment(bottomLidPoint, start, end);
-                    
-                    // Keep track of minimum distances
-                    topMinDistance = Math.min(topMinDistance, topDist);
-                    bottomMinDistance = Math.min(bottomMinDistance, bottomDist);
-                }
-                
-                // The minimum safe distances are the pin radii in mm
-                const topMinSafeDistance = generator.shortPinDiameter / 2;
-                const bottomMinSafeDistance = generator.tallPinBaseDiameter / 2;
-                
-                if (topMinDistance < topMinSafeDistance || bottomMinDistance < bottomMinSafeDistance) {
+                // Lid pivots too close to the edge of the lid: the lower rod's pivot has a short pin,
+                // the upper rod's pivot a tall pin with a wider base
+                const lidVertices = geometry.getClosedLidVertices();
+                const distanceToLidEdge = (point) => geometry.distanceToPolygonEdge(point, lidVertices) * toMm;
+                if (distanceToLidEdge(geometry[lower + 'ClosedPoint']) < generator.shortPinDiameter / 2 ||
+                    distanceToLidEdge(geometry[upper + 'ClosedPoint']) < generator.tallPinBaseDiameter / 2) {
                     warnings.push("Lid pivot points are close to the edge of the lid, and the pivot will overhang.");
                 }
                 
-                // CHECK: Check if connecting rods will collide with lid pivot points
-                // Get the points for the connecting rods
-                const redBoxPoint = boxRenderer.geometry.redBoxPoint;
-                const blueBoxPoint = boxRenderer.geometry.blueBoxPoint;
-                const redLidPoint = boxRenderer.geometry.redClosedPoint;
-                const blueLidPoint = boxRenderer.geometry.blueClosedPoint;
-                
-                // Determine which box pivot has greater Y value (is higher)
-                const isRedBoxPivotHigher = redBoxPoint.y > blueBoxPoint.y;
-                
-                // Calculate the minimum safe distance between a rod and a pivot point in mm
-                const minSafeRodDistance = generator.tallPinBaseDiameter/2 + generator.linkWidth/2;
-                
-                // Check distance from short rod to tall lid pivot
-                const rodToLidPivotDistance = boxRenderer.minDistFromShortLinkToTallPivot;
-                let warningMessage = "";
-                
-                if (isRedBoxPivotHigher) {
-                    // Red is short pivot, blue is tall pivot
-                    warningMessage = "The red connecting rod collides with the blue lid pivot. Move the pivot points or decrease the pivot axle diameter or rod width.";
-                } else {
-                    // Blue is short pivot, red is tall pivot
-                    warningMessage = "The blue connecting rod collides with the red lid pivot. Move the pivot points or decrease the pivot axle diameter or rod width.";
+                // The lower rod passes under the upper rod, so it must clear the upper rod's tall pins
+                const minSafeRodDistance = generator.tallPinBaseDiameter / 2 + generator.linkWidth / 2;
+                if (geometry.getMotion().lowerRodClearance * toMm < minSafeRodDistance) {
+                    warnings.push(`The ${lower} connecting rod collides with a ${upper} pivot. Move the pivot points or decrease the pivot axle diameter or rod width.`);
                 }
                 
-                // Show warning if distance is too small
-                if (rodToLidPivotDistance < minSafeRodDistance) {
-                    warnings.push(warningMessage);
-                }
-                
-                // Check if pivot points are too close together
-                // Convert simulation units to mm for comparison
-                let scaleFactor;
-                switch(units) {
-                    case 'mm':
-                        scaleFactor = 1;
-                        break;
-                    case 'in':
-                        scaleFactor = 25.4;
-                        break;
-                    default:
-                        scaleFactor = 10; // Default to cm
-                }
-                
-                // The minimum distance is in mm (fixed physical size)
-                const boxPivotDistance = calculateDistance(
-                    boxRenderer.geometry.redBoxPoint, 
-                    boxRenderer.geometry.blueBoxPoint
-                ) * scaleFactor;
-                
-                const lidPivotDistance = calculateDistance(
-                    boxRenderer.geometry.redClosedPoint, 
-                    boxRenderer.geometry.blueClosedPoint
-                ) * scaleFactor;
-                
-                const minDistance = (generator.rimDiameter/2 + generator.tallPinBaseDiameter/2 + 1);
-                
+                // Pivot points too close together
+                const minDistance = generator.rimDiameter / 2 + generator.tallPinBaseDiameter / 2 + 1;
+                const boxPivotDistance = calculateDistance(geometry.redBoxPoint, geometry.blueBoxPoint) * toMm;
+                const lidPivotDistance = calculateDistance(geometry.redClosedPoint, geometry.blueClosedPoint) * toMm;
                 if (boxPivotDistance < minDistance || lidPivotDistance < minDistance) {
                     warnings.push("Pivot positions are too close together to allow this 3D printed mechanism to work.");
                 }
                 
-                // Display all warnings in a single popup if there are any
-                if (warnings.length > 0) {
-                    showWarningModal(warnings, function() {
-                        // This function will be called if the user clicks "Generate STLs"
-                        generator.generateZip().then(blob => {
-                            saveAs(blob, 'hinge-box.zip');
-                        }).catch(error => {
-                            console.error('Error generating STL:', error);
-                            showNotification('Error', ['Error generating STL: ' + error.message]);
-                        });
-                    });
-                } else {
-                    // No warnings, generate STL directly
+                const generate = () => {
                     generator.generateZip().then(blob => {
                         saveAs(blob, 'hinge-box.zip');
                     }).catch(error => {
                         console.error('Error generating STL:', error);
                         showNotification('Error', ['Error generating STL: ' + error.message]);
                     });
-                }
+                };
                 
+                // Display all warnings in a single popup if there are any
+                if (warnings.length > 0) {
+                    showWarningModal(warnings, generate, 'Generate STLs');
+                } else {
+                    generate();
+                }
             });
             
             // Make showWarningModal available globally for the renderer.js file to use
@@ -699,39 +572,6 @@
                 if (!point1 || !point2) return 0;
                 const dx = point2.x - point1.x;
                 const dy = point2.y - point1.y;
-                return Math.sqrt(dx * dx + dy * dy);
-            }
-            
-            // Helper function to calculate distance from a point to a line segment
-            function distanceToLineSegment(point, lineStart, lineEnd) {
-                const A = point.x - lineStart.x;
-                const B = point.y - lineStart.y;
-                const C = lineEnd.x - lineStart.x;
-                const D = lineEnd.y - lineStart.y;
-                
-                const dot = A * C + B * D;
-                const lenSq = C * C + D * D;
-                let param = -1;
-                
-                if (lenSq !== 0) // To avoid division by zero
-                    param = dot / lenSq;
-                
-                let xx, yy;
-                
-                if (param < 0) {
-                    xx = lineStart.x;
-                    yy = lineStart.y;
-                } else if (param > 1) {
-                    xx = lineEnd.x;
-                    yy = lineEnd.y;
-                } else {
-                    xx = lineStart.x + param * C;
-                    yy = lineStart.y + param * D;
-                }
-                
-                const dx = point.x - xx;
-                const dy = point.y - yy;
-                
                 return Math.sqrt(dx * dx + dy * dy);
             }
             
@@ -803,7 +643,7 @@
             }
             
             // Function to show warning modal
-            function showWarningModal(warnings, onConfirm) {
+            function showWarningModal(warnings, onConfirm, confirmLabel = 'Continue') {
                 // Get modal elements
                 const modal = document.getElementById('warningModal');
                 const modalTitle = modal.querySelector('.modal-title');
@@ -813,6 +653,7 @@
                 
                 // Set title to Warning
                 modalTitle.textContent = 'Warning';
+                generateButton.textContent = confirmLabel;
                 
                 // Clear previous warnings
                 warningList.innerHTML = '';
@@ -838,58 +679,6 @@
                         onConfirm();
                     }
                 };
-                
-                // Add keyboard event listener for Escape key
-                const handleKeyDown = function(event) {
-                    if (event.key === 'Escape') {
-                        closeModal();
-                        document.removeEventListener('keydown', handleKeyDown);
-                    }
-                };
-                
-                document.addEventListener('keydown', handleKeyDown);
-                
-                // Show the modal
-                modal.classList.add('show');
-            }
-            
-            // Function to show error modal
-            function showErrorModal(errorMessage) {
-                // Get modal elements
-                const modal = document.getElementById('warningModal');
-                const modalTitle = modal.querySelector('.modal-title');
-                const warningList = document.getElementById('warningList');
-                const cancelButton = document.getElementById('cancelButton');
-                const generateButton = document.getElementById('generateButton');
-                
-                // Set title to Error
-                modalTitle.textContent = 'Error';
-                
-                // Clear previous content
-                warningList.innerHTML = '';
-                
-                // Add error message
-                const li = document.createElement('li');
-                li.textContent = errorMessage;
-                warningList.appendChild(li);
-                
-                // Hide generate button
-                generateButton.style.display = 'none';
-                
-                // Change cancel button to OK
-                cancelButton.textContent = 'OK';
-                
-                // Function to close the modal
-                const closeModal = function() {
-                    modal.classList.remove('show');
-                    // Reset modal for future use
-                    modalTitle.textContent = 'Warning';
-                    generateButton.style.display = '';
-                    cancelButton.textContent = 'Cancel';
-                };
-                
-                // Set up button handlers
-                cancelButton.onclick = closeModal;
                 
                 // Add keyboard event listener for Escape key
                 const handleKeyDown = function(event) {

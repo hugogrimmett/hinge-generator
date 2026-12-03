@@ -3,55 +3,17 @@ class BoxRenderer {
         this.canvas = canvas;
         this.ctx = canvas.getContext('2d');
         
-        // Handle high-DPI displays
-        const dpr = window.devicePixelRatio || 1;
-        
-        // Canvas is already sized in HTML, just handle DPI scaling
-        this.canvas.width = this.canvas.width * dpr;
-        this.canvas.height = this.canvas.height * dpr;
-        
-        // Store display size for calculations
-        this.displayWidth = this.canvas.width / dpr;
-        this.displayHeight = this.canvas.height / dpr;
-        
-        // Scale context to device
-        this.ctx.scale(dpr, dpr);
-        
         // Create geometry
         this.geometry = new BoxGeometry(h, w, d, alpha, g);
         
-        // Calculate viewport bounds and scale
-        const margin = Math.max(h, w) * 0.1;  // 10% margin
-        this.viewportBounds = {
-            left: -margin,
-            right: w + margin,
-            bottom: -margin,
-            top: 2.4 * h + margin  // Need space for open lid
-        };
-        
-        // Calculate scale to fit viewport in canvas
-        const viewportWidth = this.viewportBounds.right - this.viewportBounds.left;
-        const viewportHeight = this.viewportBounds.top - this.viewportBounds.bottom;
-        
-        this.scale = Math.min(
-            this.displayWidth * 0.9 / viewportWidth,
-            this.displayHeight * 0.9 / viewportHeight
-        );
-        
-        this.offset = {
-            x: this.displayWidth / 2,
-            y: this.displayHeight / 2
-        };
+        // The canvas width and height set by the page are the drawing size; setCanvasSize()
+        // gives it enough pixels to stay sharp at its size on screen
+        this.setCanvasSize(canvas.width, canvas.height);
         
         // Set up interaction state
         this.isDragging = false;
         this.selectedPoint = null;
-        this.isLocked = false;
-        this.exitAngle = null;
-        this.lastAngle = null;
-        this.lastValidConfig = null;
         this.isTouchDevice = 'ontouchstart' in window;  // Detect touch device
-        this.minDistFromShortLinkToTallPivot = Infinity;
         
         // Set up event listeners
         this.canvas.addEventListener('mousedown', this.handleMouseDown.bind(this));
@@ -78,19 +40,24 @@ class BoxRenderer {
                 }
                 
                 // Check if there are any collisions in the current animation
-                if (this.geometry.totalCollisionPoints.size > 0) {
+                if (this.geometry.getCollisionPoints().size > 0) {
                     warnings.push("The lid collides with the box during opening/closing. Adjust the pivot points to prevent collision.");
                 }
                 
+                const generate = () => {
+                    this.generateTemplate().catch(error => {
+                        console.error('Error generating template:', error);
+                        window.showNotification('Error', ['Error generating template: ' + error.message]);
+                    });
+                };
+                
                 // If there are warnings, show the modal
                 if (warnings.length > 0) {
-                    window.showWarningModal(warnings, () => {
-                        // This function will be called if the user clicks "Generate Template"
-                        this.generateTemplate();
-                    });
+                    // This function will be called if the user clicks "Generate Template"
+                    window.showWarningModal(warnings, generate, 'Download template');
                 } else {
                     // No warnings, generate template directly
-                    this.generateTemplate();
+                    generate();
                 }
             });
         }
@@ -101,46 +68,16 @@ class BoxRenderer {
             constrainLinkLengthsCheckbox.addEventListener('change', (e) => {
                 this.geometry.constrainLinkLengths = e.target.checked;
                 if (e.target.checked) {
-                    // When enabling constraint, make both links the same length as the red link
-                    const redLinkLength = this.geometry.distance(this.geometry.redBoxPoint, this.geometry.redOpenPoint);
-                    const lidVertices = this.geometry.getOpenLidVertices();
-                    
-                    // Try to adjust blue points to match red link length while staying in bounds
-                    const result = this.geometry.adjustPointWithConstraints(
-                        this.geometry.blueOpenPoint,
-                        this.geometry.blueBoxPoint,
-                        redLinkLength,
-                        lidVertices
-                    );
-                    
-                    if (result) {
-                        this.geometry.blueOpenPoint = result.openPoint;
-                        this.geometry.blueBoxPoint = result.boxPoint;
-                        this.geometry.updateBlueClosedPoint();
-                        this.geometry.updateConstraintLines();
-                        this.draw();
-                    } else {
-                        // If no valid solution found, try adjusting red points to match blue length
-                        const blueLinkLength = this.geometry.distance(this.geometry.blueBoxPoint, this.geometry.blueOpenPoint);
-                        const redResult = this.geometry.adjustPointWithConstraints(
-                            this.geometry.redOpenPoint,
-                            this.geometry.redBoxPoint,
-                            blueLinkLength,
-                            lidVertices
-                        );
-                        
-                        if (redResult) {
-                            this.geometry.redOpenPoint = redResult.openPoint;
-                            this.geometry.redBoxPoint = redResult.boxPoint;
-                            this.geometry.updateRedClosedPoint();
-                            this.geometry.updateConstraintLines();
-                            this.draw();
-                        } else {
-                            // If neither works, uncheck the box
-                            e.target.checked = false;
-                            this.geometry.constrainLinkLengths = false;
-                        }
+                    if (!this.geometry.equaliseLinkLengths()) {
+                        e.target.checked = false;
+                        this.geometry.constrainLinkLengths = false;
+                        return;
                     }
+                    
+                    this.stopAnimation();
+                    this.geometry.initializeFourBar();
+                    this.draw();
+                    window.updateUrl();
                 }
             });
         }
@@ -172,8 +109,10 @@ class BoxRenderer {
         const boxPivotPositions = this.geometry.getBoxPivotPositions();
         const lidPivotPositions = this.geometry.getLidPivotPositions();
         
-        // Create new geometry with updated parameters
+        // Create new geometry with updated parameters, keeping the link length setting
+        const constrainLinkLengths = this.geometry.constrainLinkLengths;
         this.geometry = new BoxGeometry(h, w, d, alpha, g);
+        this.geometry.constrainLinkLengths = constrainLinkLengths;
         
         // Initialize center of rotation first since it only depends on the box geometry, not the pivot positions
         this.geometry.centerOfRotation = {  
@@ -201,14 +140,48 @@ class BoxRenderer {
             this.geometry.setBoxPivotPositions(boxPivotPositions);
         }
         
-        // Clear collision state when parameters change
-        this.geometry.clearCollisionState();
-
-        // Clear minDistFromShortLinkToTallPivot when parameters change
-        this.minDistFromShortLinkToTallPivot = Infinity;
+        // Resizing the box changes the rod lengths, so make them equal again if required
+        if (constrainLinkLengths) {
+            this.geometry.equaliseLinkLengths();
+        }
         
-        // Recalculate viewport bounds and scale
-        const margin = Math.max(h, w) * 0.1;
+        this.updateViewport();
+        
+        // Then recompute four-bar linkage configuration
+        this.geometry.initializeFourBar();
+        
+        // Stop any existing animation
+        this.stopAnimation();
+        
+        // Check if configuration is valid and start animation if it is
+        if (this.geometry.isValidRangeReachable()) {
+            this.geometry.fourBarConfig = this.geometry.getFourBarConfig();  // Get fresh config
+            this.startAnimation();
+        } else {
+            this.draw();  // Only draw if we're not starting animation
+        }
+    }
+    
+    // Size the drawing area in canvas units, and give the canvas one pixel per device pixel
+    // at its current size on screen
+    setCanvasSize(width, height) {
+        const rect = this.canvas.getBoundingClientRect();
+        const pixelsPerUnit = (rect.width > 0 ? rect.width / width : 1) * (window.devicePixelRatio || 1);
+        
+        this.canvas.width = Math.round(width * pixelsPerUnit);
+        this.canvas.height = Math.round(height * pixelsPerUnit);
+        this.ctx.setTransform(pixelsPerUnit, 0, 0, pixelsPerUnit, 0, 0);
+        
+        this.displayWidth = width;
+        this.displayHeight = height;
+        this.updateViewport();
+    }
+    
+    // Fit the box, with room for the open lid, in the drawing area
+    updateViewport() {
+        const h = this.geometry.height;
+        const w = this.geometry.width;
+        const margin = Math.max(h, w) * 0.1;  // 10% margin
         this.viewportBounds = {
             left: -margin,
             right: w + margin,
@@ -229,20 +202,11 @@ class BoxRenderer {
             x: this.displayWidth / 2,
             y: this.displayHeight / 2
         };
-        
-        // Then recompute four-bar linkage configuration
-        this.geometry.initializeFourBar();
-        
-        // Stop any existing animation
-        this.stopAnimation();
-        
-        // Check if configuration is valid and start animation if it is
-        if (this.geometry.isValidRangeReachable()) {
-            this.geometry.fourBarConfig = this.geometry.getFourBarConfig();  // Get fresh config
-            this.startAnimation();
-        } else {
-            this.draw();  // Only draw if we're not starting animation
-        }
+    }
+    
+    // Collisions are only shown once a pivot is let go, for a lid that can open
+    hasCollisions() {
+        return !this.isDragging && this.geometry.isValidRangeReachable() && this.geometry.getCollisionPoints().size > 0;
     }
     
     // Transform a point from world coordinates to screen coordinates
@@ -302,14 +266,14 @@ class BoxRenderer {
         const tp = this.transform(point);
         
         // Make font size responsive to canvas width
-        const baseFontSize = Math.min(14, this.canvas.width / 40);
+        const baseFontSize = Math.min(14, this.displayWidth / 40);
         ctx.font = `${baseFontSize}px -apple-system, BlinkMacSystemFont, system-ui, sans-serif`;
         ctx.fillStyle = color;
         ctx.textAlign = 'center';
         ctx.textBaseline = 'middle';
         
         // Adjust vertical spacing based on canvas size
-        const verticalOffset = Math.min(20, this.canvas.width / 30);
+        const verticalOffset = Math.min(20, this.displayWidth / 30);
         ctx.fillText(text, tp.x, tp.y - verticalOffset);
     }
     
@@ -339,7 +303,8 @@ class BoxRenderer {
     drawLid(vertices, color, isMovingLid = false) {
         if (!vertices || vertices.length === 0) return;
         
-        const isColliding = isMovingLid && this.geometry.findCurrentCollision();
+        const isColliding = isMovingLid && this.geometry.fourBarConfig &&
+            this.geometry.isCollidingAtAngle(this.geometry.fourBarConfig.inputAngle);
         
         this.ctx.save();
         this.ctx.beginPath();
@@ -412,40 +377,6 @@ class BoxRenderer {
         ctx.setLineDash([]);
     }
     
-    // Draw 4-bar linkage
-    drawFourBarLinkage() {
-        const ctx = this.ctx;
-        
-        // Get points for the linkage
-        const points = this.geometry.getFourBarPoints();
-        
-        // Draw the four bars in black
-        ctx.beginPath();
-        ctx.strokeStyle = 'black';
-        ctx.lineWidth = 2;
-        
-        // Start at red box point
-        const redBox = this.transform(points.redBox);
-        ctx.moveTo(redBox.x, redBox.y);
-        
-        // Draw to red closed point
-        const redClosed = this.transform(points.redClosed);
-        ctx.lineTo(redClosed.x, redClosed.y);
-        
-        // Draw to blue closed point
-        const blueClosed = this.transform(points.blueClosed);
-        ctx.lineTo(blueClosed.x, blueClosed.y);
-        
-        // Draw to blue box point
-        const blueBox = this.transform(points.blueBox);
-        ctx.lineTo(blueBox.x, blueBox.y);
-        
-        // Complete the linkage
-        ctx.lineTo(redBox.x, redBox.y);
-        
-        ctx.stroke();
-    }
-    
     // Draw red connection line
     drawRedConnectionLine() {
         const line = this.geometry.getRedConnectionLine();
@@ -458,47 +389,26 @@ class BoxRenderer {
         if (line) this.drawConnectionLine(line, 'blue');
     }
     
-    // Draw points
-    drawPoints() {
-        const points = this.geometry.getPoints();
-        for (const point of points) {
-            this.drawCircle(point, 5, 'black');
-        }
-    }
-    
     // Draw warning text
     drawWarningText() {
-        // Only check configuration if all points are initialized
-        const points = this.geometry.getPoints();
-        const allPointsInitialized = points && 
-            points.redBoxPoint && points.blueBoxPoint && 
-            points.redClosedPoint && points.blueClosedPoint;
-        const invalidConfig = allPointsInitialized && !this.geometry.isValidConfiguration();
-        const hasCollision = this.geometry.totalCollisionPoints.size > 0;  // Check total collisions instead of current frame
-        
-        if (invalidConfig || hasCollision) {
+        if (this.hasCollisions()) {
             this.ctx.save();
             this.ctx.font = '18px -apple-system, BlinkMacSystemFont, system-ui, sans-serif';  // Larger and bold
             this.ctx.fillStyle = '#ff0000';  // Bright red
             this.ctx.textAlign = 'center';
             this.ctx.textBaseline = 'top';
-            
-            if (hasCollision) {
-                this.ctx.fillText('Collision detected!', this.displayWidth / 2, 10);
-                this.ctx.fillText('Try moving the red and blue pivot points.', this.displayWidth / 2, 35);
-            }
-            
+            this.ctx.fillText('Collision detected!', this.displayWidth / 2, 10);
+            this.ctx.fillText('Try moving the red and blue pivot points.', this.displayWidth / 2, 35);
             this.ctx.restore();
         }
     }
     
-    // Draw accumulated collision area if there has been a collision
+    // Draw everywhere the lid overlaps the box during the motion
     drawCollisionArea() {
         this.ctx.save();
-        // Draw total collision pixels in red
-        if (this.geometry.totalCollisionPoints.size > 0) {
+        if (this.hasCollisions()) {
             this.ctx.fillStyle = 'rgba(255, 0, 0, 0.3)';  // Semi-transparent red
-            for (const pixelStr of this.geometry.totalCollisionPoints) {
+            for (const pixelStr of this.geometry.getCollisionPoints()) {
                 const [x, y] = pixelStr.split(',').map(Number);
                 const point = this.transform({x, y});
                 const displayPixelSize = this.transform({x: this.geometry.detectionGridSize, y: 0}).x - this.transform({x: 0, y: 0}).x;
@@ -577,7 +487,7 @@ class BoxRenderer {
         const ctx = this.ctx;
         // Clear with white background
         ctx.fillStyle = '#ffffff';
-        ctx.fillRect(0, 0, this.canvas.width, this.canvas.height);
+        ctx.fillRect(0, 0, this.displayWidth, this.displayHeight);
         
         // Check if current configuration is valid and draw error background if not
         const isValid = this.geometry.isValidRangeReachable();
@@ -705,53 +615,6 @@ class BoxRenderer {
             this.drawRodLengthFeedback();
         }
 
-        // Calculate which pivot is short/tall and maintain minDistFromShortLinkToTallPivot
-        // Determine which point is on top (higher Y value)
-        // const fb = this.geometry.fourBarConfig;
-        // Future improvement: run this very fast any time any configuration is changed, rather than in-time with the animation. 
-        // Currently it's possible to click "generate STL" too quickly and not receive the warning if the animation is not complete
-        if (fb) {
-            const inputFollower = fb.inputFollower;
-            const outputFollower = fb.outputFollower;
-            const redBoxPoint = this.geometry.redBoxPoint;
-            const blueBoxPoint = this.geometry.blueBoxPoint;
-            
-            const isRedBoxPointOnTop = this.geometry.redClosedPoint.y > this.geometry.blueClosedPoint.y;
-            const shortBoxPoint = isRedBoxPointOnTop ? redBoxPoint : blueBoxPoint;
-            const shortLidPoint = isRedBoxPointOnTop ? inputFollower : outputFollower;
-            const tallLidPoint = isRedBoxPointOnTop ? outputFollower : inputFollower;
-            
-            const currentDistance = this.geometry.getDistanceFromPointToLineSegment(
-                tallLidPoint, shortLidPoint, shortBoxPoint
-            );
-            this.minDistFromShortLinkToTallPivot = Math.min(
-                this.minDistFromShortLinkToTallPivot,
-                currentDistance
-            );
-        
-            // // Display the minDistFromShortLinkToTallPivot value for debugging
-            // ctx.save();
-            // ctx.font = '12px monospace';
-            // ctx.fillStyle = 'black';
-            // ctx.textAlign = 'left';
-            // ctx.textBaseline = 'top';
-            // ctx.fillText(`Current distance: ${currentDistance.toFixed(2)}`, 10, 10);
-            // ctx.fillText(`Min distance: ${this.minDistFromShortLinkToTallPivot.toFixed(2)}`, 10, 30);
-            // ctx.restore();
-
-            // const shortLidPointTransformed = this.transform(shortLidPoint);
-            // const shortBoxPointTransformed = this.transform(shortBoxPoint);
-            // ctx.beginPath();
-            // ctx.strokeStyle = '#3CB371';
-            // ctx.lineWidth = 3;
-            // ctx.moveTo(shortLidPointTransformed.x, shortLidPointTransformed.y);
-            // ctx.lineTo(shortBoxPointTransformed.x, shortBoxPointTransformed.y);
-            // ctx.stroke();
-
-            // // note: can't use tallLidPoint because it's transformed (again) in the drawCircle function
-            // this.drawCircle(tallLidPoint, 8, 'green');
-        }
-        
         // Draw warning text
         this.drawWarningText();
         
@@ -777,7 +640,7 @@ class BoxRenderer {
             const totalWidth = width1 + width2 + width3 + width4 + ctx.measureText(text5).width;
             
             // Calculate start position to center everything
-            const startX = this.canvas.width / 2 - totalWidth / 2;
+            const startX = this.displayWidth / 2 - totalWidth / 2;
             
             // Draw each part with appropriate color
             ctx.fillStyle = `rgba(0, 0, 0, ${this.helpTextOpacity})`;
@@ -798,11 +661,11 @@ class BoxRenderer {
             ctx.fillText(text5, startX + width1 + width2 + width3 + width4 + ctx.measureText(text5).width/2, 60);
             
             // Draw second line normally
-            ctx.fillText('to see how it affects the motion of the lid', this.canvas.width / 2, 85);
+            ctx.fillText('to see how it affects the motion of the lid', this.displayWidth / 2, 85);
             ctx.restore();
             
             // Fade out if we're no longer showing or there are collision points
-            if (!this.showHelpText && Date.now() - this.lastInteractionTime > 300 || this.geometry.totalCollisionPoints.size > 0) {
+            if (!this.showHelpText && Date.now() - this.lastInteractionTime > 300 || this.hasCollisions()) {
                 this.helpTextOpacity = Math.max(0, this.helpTextOpacity - 0.05); // Slower fade
             }
         }
@@ -825,12 +688,6 @@ class BoxRenderer {
         
         // Stop animation when starting to drag
         this.stopAnimation();
-        
-        // Clear collision state when moving points
-        this.geometry.clearCollisionState();
-
-        // Clear minDistFromShortLinkToTallPivot when parameters change
-        this.minDistFromShortLinkToTallPivot = Infinity;
         
         // Check red points
         if (this.geometry.isPointNearRedOpenPoint(point, hitArea)) {
@@ -860,12 +717,6 @@ class BoxRenderer {
         const point = this.getMousePoint(e);
         
         if (!this.isDragging) return;
-        
-        // Clear collision state when moving points
-        this.geometry.clearCollisionState();
-
-        // Clear minDistFromShortLinkToTallPivot when parameters change
-        this.minDistFromShortLinkToTallPivot = Infinity;
         
         // Handle existing point dragging
         const [color, pointType] = this.selectedPoint.split('-');
@@ -926,14 +777,10 @@ class BoxRenderer {
     getTouchPoint(touch) {
         const rect = this.canvas.getBoundingClientRect();
         
-        // Calculate touch position relative to canvas
-        const x = touch.pageX - (rect.left + window.scrollX);
-        const y = touch.pageY - (rect.top + window.scrollY);
-        
         // Convert to model coordinates
         return this.inverseTransform({
-            x: x * (this.canvas.width / rect.width),  // Account for DPI scaling
-            y: y * (this.canvas.height / rect.height)
+            x: (touch.clientX - rect.left) * (this.displayWidth / rect.width),
+            y: (touch.clientY - rect.top) * (this.displayHeight / rect.height)
         });
     }
 
@@ -951,12 +798,6 @@ class BoxRenderer {
             
             // Stop animation when starting to drag
             this.stopAnimation();
-            
-            // Clear collision state when moving points
-            this.geometry.clearCollisionState();
-
-            // Clear minDistFromShortLinkToTallPivot when parameters change
-            this.minDistFromShortLinkToTallPivot = Infinity;
             
             // Check red points
             if (this.geometry.isPointNearRedOpenPoint(point, hitArea)) {
@@ -987,12 +828,6 @@ class BoxRenderer {
         e.preventDefault(); // Prevent scrolling while dragging
         if (e.touches.length === 1 && this.isDragging) {
             const point = this.getTouchPoint(e.touches[0]);
-            
-            // Clear collision state when moving points
-            this.geometry.clearCollisionState();
-
-            // Clear minDistFromShortLinkToTallPivot when parameters change
-            this.minDistFromShortLinkToTallPivot = Infinity;
             
             // Handle existing point dragging
             const [color, pointType] = this.selectedPoint.split('-');
@@ -1037,35 +872,6 @@ class BoxRenderer {
 
     handleTouchEnd(e) {
         this.handleMouseUp();
-    }
-    
-    // Animation loop
-    animate() {
-        this.ctx.clearRect(0, 0, this.canvas.width, this.canvas.height);
-        
-        // Draw help text if needed
-        if (this.showHelpText) {
-            this.drawHelpText();
-        }
-        
-        // Draw box
-        this.drawBox();
-        
-        // Draw moving lid
-        if (this.geometry.movingLidVertices) {
-            this.drawLid(this.geometry.movingLidVertices, '#666', true);
-        }
-        
-        // Draw collision area
-        this.drawCollisionArea();
-        
-        // Draw four-bar linkage
-        this.drawFourBarLinkage();
-        
-        // Draw points
-        this.drawPoints();
-        
-        requestAnimationFrame(this.animate.bind(this));
     }
     
     startAnimation() {
@@ -1132,45 +938,24 @@ class BoxRenderer {
         }
     }
     
-    // Clean up
-    destroy() {
-        // Stop animation
-        if (this.animationId) {
-            cancelAnimationFrame(this.animationId);
-            this.animationId = null;
-        }
-        
-        // Remove event listeners
-        this.canvas.removeEventListener('mousedown', this.handleMouseDown);
-        this.canvas.removeEventListener('mousemove', this.handleMouseMove);
-        this.canvas.removeEventListener('mouseup', this.handleMouseUp);
-        this.canvas.removeEventListener('mouseleave', this.handleMouseUp);
-        this.canvas.removeEventListener('touchstart', this.handleTouchStart);
-        this.canvas.removeEventListener('touchmove', this.handleTouchMove);
-        this.canvas.removeEventListener('touchend', this.handleTouchEnd);
-        this.canvas.removeEventListener('touchcancel', this.handleTouchEnd);
-    }
-    
     getMousePoint(e) {
         // Get canvas bounding rect relative to viewport
         const rect = this.canvas.getBoundingClientRect();
         
-        // Calculate mouse position relative to canvas
-        const x = e.clientX - (rect.left);
-        const y = e.clientY - (rect.top);
-        
         // Convert to model coordinates
         return this.inverseTransform({
-            x: x * (this.canvas.width / rect.width),  // Account for DPI scaling
-            y: y * (this.canvas.height / rect.height)
+            x: (e.clientX - rect.left) * (this.displayWidth / rect.width),
+            y: (e.clientY - rect.top) * (this.displayHeight / rect.height)
         });
     }
     
-    generateTemplate() {
+    // Download a zip containing the template as PDF, DXF and SVG, plus the measurements as text
+    async generateTemplate() {
         const bounds = this.geometry.getTemplateBounds();
-        
-        // Get selected units and conversion factors for PDF (which uses cm)
         const selectedUnit = document.querySelector('input[name="units"]:checked').value;
+        const templateGenerator = new TemplateGenerator(this.geometry, selectedUnit);
+        
+        // Conversion factors for PDF (which uses cm)
         const unitConversions = {
             mm: { toUnit: 0.1, label: 'mm', scaleLength: 100 },    // divide by 10 to convert mm to cm
             cm: { toUnit: 1, label: 'cm', scaleLength: 10 },       // no conversion needed
@@ -1218,7 +1003,17 @@ class BoxRenderer {
             pdf.setLineDashPattern([], 0);  // Reset dash
         };
         
-        const drawPivotPoints = (transform) => {
+        // Coordinates from the bottom-left corner of the box, shown beside each pivot dot
+        const pivotLabel = (point) => `(${templateGenerator.format(point.x)}, ${templateGenerator.format(point.y)})`;
+        
+        // Room on the right of each page for those labels, at the largest font size used
+        pdf.setFontSize(8);
+        const pivotLabelWidth = 0.16 + Math.max(...[
+            this.geometry.redBoxPoint, this.geometry.blueBoxPoint,
+            this.geometry.redClosedPoint, this.geometry.blueClosedPoint
+        ].map(point => pdf.getTextWidth(pivotLabel(point))));
+        
+        const drawPivotPoints = (transform, fontSize = 8) => {
             const points = [
                 { point: this.geometry.redBoxPoint, color: '#E63946' },  // Warmer red
                 { point: this.geometry.blueBoxPoint, color: '#457B9D' }, // Muted blue
@@ -1235,7 +1030,13 @@ class BoxRenderer {
                 // Add subtle border
                 pdf.setDrawColor(40);
                 pdf.circle(p.x, p.y, radius, 'S');
+                
+                // Label with coordinates from the bottom-left corner of the box
+                pdf.setFontSize(fontSize);
+                pdf.setTextColor(color);
+                pdf.text(pivotLabel(point), p.x + radius * 2, p.y - radius * 2);
             }
+            pdf.setTextColor(40);
         };
         
         const drawConnectionLines = (transform, withLabels = true, fontSize = 8) => {
@@ -1243,8 +1044,8 @@ class BoxRenderer {
                 const tp1 = transform(boxPoint);
                 const tp2 = transform(lidPoint);
                 
-                pdf.lineWidth = 3;
-                pdf.setDrawColor(color === '#E63946' ? '#E63946' : color === '#457B9D' ? '#457B9D' : color);
+                pdf.setLineWidth(0.02);
+                pdf.setDrawColor(color);
                 pdf.line(tp1.x, tp1.y, tp2.x, tp2.y);
                 
                 // Calculate length in model units
@@ -1260,17 +1061,28 @@ class BoxRenderer {
                 // Draw length label using current unit system
                 pdf.setFontSize(fontSize);
                 pdf.setTextColor(40);
-                pdf.text(`${(length).toFixed(1)}${unitConv.label}`, midX, midY);
+                pdf.text(`${templateGenerator.format(length)}${unitConv.label}`, midX, midY);
             };
             
             // Draw lines between red and blue pivot points
             drawConnection(this.geometry.redBoxPoint, this.geometry.redClosedPoint, '#E63946');
             drawConnection(this.geometry.blueBoxPoint, this.geometry.blueClosedPoint, '#457B9D');
             
-            pdf.lineWidth = 1;
             pdf.setTextColor(40);  // Reset text color
         };
         
+        // The origin of the pivot coordinates: the bottom-left corner of the closed box and lid
+        const drawOrigin = (transform, fontSize = 8) => {
+            const p = transform({ x: 0, y: 0 });
+            const radius = 0.05;
+            pdf.setFillColor(0);
+            pdf.circle(p.x, p.y, radius, 'F');
+            pdf.setFontSize(fontSize);
+            pdf.setTextColor(0);
+            pdf.text('origin', p.x + radius * 2, p.y + radius * 2, { baseline: 'top' });
+            pdf.setTextColor(40);
+        };
+
         const drawScaleLine = (pageWidth, pageHeight, fontSize = 8) => {
             // Calculate scale length to fit within the page width
             const maxScaleLength = pageWidth - 2 * margin;
@@ -1316,8 +1128,10 @@ class BoxRenderer {
         };
         
         // Page 1: Template with pivot points - size based on template bounds
-        const page1Width = bounds.maxX * unitConv.toUnit - bounds.minX * unitConv.toUnit + 2 * margin;
-        const page1Height = bounds.maxY * unitConv.toUnit - bounds.minY * unitConv.toUnit + 2 * margin;
+        const page1Width = bounds.maxX * unitConv.toUnit - bounds.minX * unitConv.toUnit + 2 * margin + pivotLabelWidth;
+        // Room under the drawing for the scale line, so it doesn't run along the box's bottom edge
+        const scaleRoom = 0.8;
+        const page1Height = bounds.maxY * unitConv.toUnit - bounds.minY * unitConv.toUnit + 2 * margin + scaleRoom;
         const page1Orientation = page1Width > page1Height ? 'l' : 'p';
         
         // Calculate font size based on page dimensions
@@ -1335,40 +1149,23 @@ class BoxRenderer {
         
         drawBoxOutline(transformTemplate);
         drawClosedLidOutline(transformTemplate);
-        drawPivotPoints(transformTemplate);
+        drawPivotPoints(transformTemplate, page1FontSize);
         drawConnectionLines(transformTemplate, true, page1FontSize);
+        // This page shows only the area round the pivots, which may not include the origin
+        if (bounds.minX <= 0 && bounds.minY <= 0) drawOrigin(transformTemplate, page1FontSize);
         drawScaleLine(page1Width, page1Height, page1FontSize);
         
-        // Page 2: Text information - size based on text content
-        const textMargin = 1;  // Larger margin for text page
-        const lineHeight = 0.5;  // Height between lines
-        const textWidth = 8;  // Width needed for text content
-        const textHeight = 4;  // Height needed for text content
-        const page2Width = textWidth + 2 * textMargin;
-        const page2Height = textHeight + 2 * textMargin;
-        const page2Orientation = page2Width > page2Height ? 'l' : 'p';
-        
-        pdf.addPage([Math.max(page2Width, page2Height), Math.min(page2Width, page2Height)], page2Orientation);
-        
-        pdf.setFontSize(10);
-        const redLength = Math.sqrt(
-            Math.pow(this.geometry.redClosedPoint.x - this.geometry.redBoxPoint.x, 2) +
-            Math.pow(this.geometry.redClosedPoint.y - this.geometry.redBoxPoint.y, 2)
-        );
-        const blueLength = Math.sqrt(
-            Math.pow(this.geometry.blueClosedPoint.x - this.geometry.blueBoxPoint.x, 2) +
-            Math.pow(this.geometry.blueClosedPoint.y - this.geometry.blueBoxPoint.y, 2)
-        );
-        
-        pdf.text(`Box dimensions: ${this.geometry.width.toFixed(1)}${unitConv.label} wide \u00D7 ${this.geometry.height.toFixed(1)}${unitConv.label} tall`, textMargin, textMargin);
-        pdf.text(`Lid angle: ${Math.round(this.geometry.closedAngle * 180 / Math.PI)}\u00B0, depth: ${this.geometry.depth.toFixed(1)}${unitConv.label}`, textMargin, textMargin + lineHeight);
-        pdf.text(`Gap when open: ${this.geometry.gap.toFixed(1)}${unitConv.label}`, textMargin, textMargin + lineHeight * 2);
-        pdf.text(`Rod lengths:`, textMargin, textMargin + lineHeight * 4);
-        pdf.setTextColor('#ff0000');
-        pdf.text(`  Red: ${redLength.toFixed(1)}${unitConv.label}`, textMargin + 1, textMargin + lineHeight * 5);
-        pdf.setTextColor('#0000ff');
-        pdf.text(`  Blue: ${blueLength.toFixed(1)}${unitConv.label}`, textMargin + 1, textMargin + lineHeight * 6);
-        pdf.setTextColor(0);
+        // Page 2: Measurements, on A4
+        const textMargin = 1.5;
+        const lineHeight = 0.45;
+        pdf.addPage([21, 29.7], 'p');
+        pdf.setFont('courier', 'normal');
+        pdf.setFontSize(9);
+        pdf.setTextColor(40);
+        templateGenerator.getMeasurementLines().forEach((line, i) => {
+            pdf.text(line, textMargin, textMargin + i * lineHeight);
+        });
+        pdf.setFont('helvetica', 'normal');
         
         // Full template page with complete box outline
         const getFullTemplateBounds = () => {
@@ -1397,8 +1194,8 @@ class BoxRenderer {
         };
         
         const fullTemplateBounds = getFullTemplateBounds();
-        const fullTemplateWidth = (fullTemplateBounds.maxX - fullTemplateBounds.minX) * unitConv.toUnit + 2 * margin;
-        const fullTemplateHeight = (fullTemplateBounds.maxY - fullTemplateBounds.minY) * unitConv.toUnit + 2 * margin;
+        const fullTemplateWidth = (fullTemplateBounds.maxX - fullTemplateBounds.minX) * unitConv.toUnit + 2 * margin + pivotLabelWidth;
+        const fullTemplateHeight = (fullTemplateBounds.maxY - fullTemplateBounds.minY) * unitConv.toUnit + 2 * margin + scaleRoom;
         const fullTemplateOrientation = fullTemplateWidth > fullTemplateHeight ? 'l' : 'p';
         
         // Calculate font size based on page dimensions
@@ -1414,11 +1211,18 @@ class BoxRenderer {
         
         drawBoxOutline(transformFullTemplate);
         drawClosedLidOutline(transformFullTemplate);
-        drawPivotPoints(transformFullTemplate);
+        drawPivotPoints(transformFullTemplate, fullTemplateFontSize);
         drawConnectionLines(transformFullTemplate, true, fullTemplateFontSize);
+        drawOrigin(transformFullTemplate, fullTemplateFontSize);
         drawScaleLine(fullTemplateWidth, fullTemplateHeight, fullTemplateFontSize);
         
-        // Save the PDF
-        pdf.save('hinge-template.pdf');
+        const zip = new JSZip();
+        zip.file('hinge-template.pdf', pdf.output('blob'));
+        zip.file('hinge-template.dxf', templateGenerator.generateDxf());
+        zip.file('hinge-template.svg', templateGenerator.generateSvg());
+        zip.file('measurements.txt', templateGenerator.getMeasurementsText());
+        
+        const content = await zip.generateAsync({type: 'blob'});
+        saveAs(content, `hinge-template-${selectedUnit}.zip`);
     }
 }

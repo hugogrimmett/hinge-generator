@@ -8,7 +8,8 @@ class STLGenerator {
         this.units = units;
         this.scaleFactor = this.getScaleFactor(units);
         
-        // Create a scaled copy of the geometry
+        // Create a scaled copy of the geometry, and keep the original for the measurements file
+        this.sourceGeometry = boxGeometry;
         this.geometry = this.createScaledGeometry(boxGeometry);
         
         // All dimensions in mm - these are fixed regardless of units
@@ -77,6 +78,13 @@ class STLGenerator {
             closedAngle: originalGeometry.closedAngle,
             openAngle: originalGeometry.openAngle,
             
+            // Which rod sits next to the parts on short pins, and which box pivots need an arm
+            lowerRod: originalGeometry.getLowerRodColor(),
+            boxPivotOutside: {
+                red: originalGeometry.isBoxPivotOutside('red'),
+                blue: originalGeometry.isBoxPivotOutside('blue')
+            },
+            
             // Scale the pivot points
             redBoxPoint: this.scalePoint(originalGeometry.redBoxPoint),
             blueBoxPoint: this.scalePoint(originalGeometry.blueBoxPoint),
@@ -117,8 +125,10 @@ class STLGenerator {
             // Generate all STLs
             const box2DResult = await this.generate2DBoxSTL();
             const lid2DResult = await this.generate2DLidSTL();
-            const linkTopStl = await this.generateLinkSTL("UPPER", true);
-            const linkBottomStl = await this.generateLinkSTL("LOWER", false);
+            // The lower rod sits on the short pins, next to the box and lid; the upper rod on the tall pins
+            const lowerRod = this.geometry.lowerRod;
+            const linkTopStl = await this.generateLinkSTL(lowerRod === 'red' ? 'blue' : 'red');
+            const linkBottomStl = await this.generateLinkSTL(lowerRod);
             
             // Generate 3D box and lid STLs
             const box3DResult = await this.generate3DBoxSTL();
@@ -140,9 +150,8 @@ class STLGenerator {
             folder3D.file("linkBottom1.stl", linkBottomStl.stl);
             folder3D.file("linkBottom2.stl", linkBottomStl.stl);
             
-            // Generate info text file
-            const infoText = this.generateInfoText();
-            zip.file("hinge-info.txt", infoText);
+            // Same measurements file as the template download, with the 3D printing notes added
+            zip.file("measurements.txt", this.generateInfoText());
             
             // Generate and return zip
             const content = await zip.generateAsync({type: "blob"});
@@ -172,10 +181,8 @@ class STLGenerator {
             const redBoxPoint = this.geometry.redBoxPoint;
             const blueBoxPoint = this.geometry.blueBoxPoint;
             
-            // Determine which point is on top (higher Y value)
-            const isRedOnTop = redBoxPoint.y > blueBoxPoint.y;
-            const topBoxPoint = isRedOnTop ? redBoxPoint : blueBoxPoint;
-            const bottomBoxPoint = isRedOnTop ? blueBoxPoint : redBoxPoint;
+            // The lower rod gets the short pins at both ends, the upper rod the tall pins
+            const { short: topBoxPoint, tall: bottomBoxPoint } = this.getPinPoints('Box');
             
             // Create top pin (short single cylinder)
             const topPinAxle = primitives.cylinder({
@@ -227,13 +234,13 @@ class STLGenerator {
             const bottomPin = booleans.union(bottomBasePin, bottomTopPin, bottomPinRidge);
             
             // Check if red point is outside box and add connecting arm if needed
-            if (!this.isPointInPolygon(redBoxPoint, vertices)) {
+            if (this.geometry.boxPivotOutside.red) {
                 const redArm = this.createConnectingArm(center, redBoxPoint);
                 box = booleans.union(box, redArm);
             }
             
             // Check if blue point is outside box and add connecting arm if needed
-            if (!this.isPointInPolygon(blueBoxPoint, vertices)) {
+            if (this.geometry.boxPivotOutside.blue) {
                 const blueArm = this.createConnectingArm(center, blueBoxPoint);
                 box = booleans.union(box, blueArm);
             }
@@ -280,18 +287,15 @@ class STLGenerator {
         return arm;
     }
 
-    isPointInPolygon(point, vertices) {
-        // Simple point-in-polygon test
-        let inside = false;
-        for (let i = 0, j = vertices.length - 1; i < vertices.length; j = i++) {
-            const xi = vertices[i].x, yi = vertices[i].y;
-            const xj = vertices[j].x, yj = vertices[j].y;
-            
-            const intersect = ((yi > point.y) !== (yj > point.y))
-                && (point.x < (xj - xi) * (point.y - yi) / (yj - yi) + xi);
-            if (intersect) inside = !inside;
-        }
-        return inside;
+    // Pivot points on the box or lid that get the short and the tall pins.
+    // part is 'Box' or 'Closed', as in redBoxPoint and redClosedPoint.
+    getPinPoints(part) {
+        const lower = this.geometry.lowerRod;
+        const upper = lower === 'red' ? 'blue' : 'red';
+        return {
+            short: this.geometry[lower + part + 'Point'],
+            tall: this.geometry[upper + part + 'Point']
+        };
     }
 
     async generate2DLidSTL() {
@@ -312,14 +316,8 @@ class STLGenerator {
             // Add pins and connecting arms where needed
             const center = this.geometry.getCenterOfRotation();
             
-            // Get red and blue lid points
-            const redLidPoint = this.geometry.redClosedPoint;
-            const blueLidPoint = this.geometry.blueClosedPoint;
-            
-            // Determine which point is on top (higher Y value)
-            const isRedOnTop = redLidPoint.y > blueLidPoint.y;
-            const topLidPoint = isRedOnTop ? redLidPoint : blueLidPoint;
-            const bottomLidPoint = isRedOnTop ? blueLidPoint : redLidPoint;
+            // The lower rod gets the short pins at both ends, the upper rod the tall pins
+            const { short: topLidPoint, tall: bottomLidPoint } = this.getPinPoints('Closed');
             
             // Create top pin (short single cylinder)
             const topPinAxle = primitives.cylinder({
@@ -394,13 +392,13 @@ class STLGenerator {
         }
     }
 
-    async generateLinkSTL(labelText, isTop) {
+    async generateLinkSTL(color) {
         try {
             const { primitives, transforms, booleans, extrusions } = this.modeling;
             
             // Get points and calculate length and angle
-            const boxPoint = isTop ? this.geometry.redBoxPoint : this.geometry.blueBoxPoint;
-            const lidPoint = isTop ? this.geometry.redClosedPoint : this.geometry.blueClosedPoint;
+            const boxPoint = this.geometry[color + 'BoxPoint'];
+            const lidPoint = this.geometry[color + 'ClosedPoint'];
             
             // Calculate length and angle
             const dx = lidPoint.x - boxPoint.x;
@@ -465,116 +463,39 @@ class STLGenerator {
         }
     }
     
-    // Generate information text file
+    // Measurements file: the same measurements as the template download, plus the 3D printing notes
     generateInfoText() {
-        // Get current URL
-        const url = window.location.href;
+        const lower = this.geometry.lowerRod;
+        const upper = lower === 'red' ? 'blue' : 'red';
+        const dateStr = new Date().toISOString().replace('T', ' ').substring(0, 19) + " UTC";
+        const templateGenerator = new TemplateGenerator(this.sourceGeometry, this.units);
         
-        // Get current date and time with timezone
-        const now = new Date();
-        const dateStr = now.toISOString().replace('T', ' ').substring(0, 19) + " UTC";
-        
-        // Get geometry
-        const geometry = this.geometry;
-        
-        // Calculate rod lengths
-        const redRodLength = this.calculateDistance(
-            geometry.redBoxPoint,
-            geometry.redClosedPoint
-        );
-        
-        const blueRodLength = this.calculateDistance(
-            geometry.blueBoxPoint,
-            geometry.blueClosedPoint
-        );
-        
-        // Format text
-        let text = "HINGE GENERATOR INFORMATION\n";
-        text += "==========================\n\n";
-        
-        text += `Generated: ${dateStr}\n`;
-        text += `URL: ${url}\n\n`;
-        
-        // Get units (default to mm if not available)
-        const units = this.units || "mm";
-        
-        // Extract alpha angle from URL
-        let alphaAngle = 0;
-        try {
-            // Get alpha from URL parameters
-            const urlParams = new URLSearchParams(window.location.search);
-            alphaAngle = parseFloat(urlParams.get('alpha') || 0);
-            // Convert to degrees if it's in radians (typically less than 6.28)
-            if (alphaAngle < 6.28) {
-                alphaAngle = alphaAngle * 180 / Math.PI;
+        const notes = [
+            '3D printing notes (all in mm):',
+            '',
+            `- The STL files are in mm, with the design converted from ${templateGenerator.unitName}.`,
+            `- linkBottom is the ${lower} rod, on short pins next to the box and lid.`,
+            `- linkTop is the ${upper} rod, on tall pins above it.`,
+            `- Pin diameter is ${this.shortPinDiameter} mm; the tall pins have a ${this.tallPinBaseDiameter} mm base.`,
+            `- Rod holes are ${this.holeDiameter} mm, which includes ${this.axleTolerance} mm tolerance for fit.`,
+            `- Rods are ${this.linkWidth} mm wide and ${this.linkThickness} mm thick.`,
+            `- Box and lid thickness is ${this.boxThickness} mm.`
+        ];
+        for (const color of ['red', 'blue']) {
+            if (this.geometry.boxPivotOutside[color]) {
+                notes.push(`- The ${color} box pivot is outside the box, so an arm joins it to the box.`);
             }
-        } catch (error) {
-            console.warn("Could not parse alpha angle from URL", error);
-            // Fallback to geometry object
-            alphaAngle = geometry.closedAngle ? (geometry.closedAngle * 180 / Math.PI) : 0;
         }
         
-        text += "BOX PARAMETERS\n";
-        text += "--------------\n";
-        text += `Height: ${geometry.height} ${units}\n`;
-        text += `Width: ${geometry.width} ${units}\n`;
-        text += `Depth: ${geometry.depth} ${units}\n`;
-        const degreeSymbol = "\u00B0";
-        text += `Alpha: ${this.formatNumber(alphaAngle)}${degreeSymbol}\n`;
-        text += `Gap: ${geometry.gap} ${units}\n\n`;
-        
-        text += "PIVOT POINTS\n";
-        text += "------------\n";
-    
-        // Create unscaled points
-        const unscaledRedBoxPoint = this.unscalePoint(geometry.redBoxPoint);
-        const unscaledBlueBoxPoint = this.unscalePoint(geometry.blueBoxPoint);
-        const unscaledRedClosedPoint = this.unscalePoint(geometry.redClosedPoint);
-        const unscaledBlueClosedPoint = this.unscalePoint(geometry.blueClosedPoint);
-        
-        text += `Real-world Coordinates (${units}):\n`;
-        text += `Red Box Pivot: (${this.formatNumber(unscaledRedBoxPoint.x)}, ${this.formatNumber(unscaledRedBoxPoint.y)}) ${units}\n`;
-        text += `Blue Box Pivot: (${this.formatNumber(unscaledBlueBoxPoint.x)}, ${this.formatNumber(unscaledBlueBoxPoint.y)}) ${units}\n`;
-        text += `Red Closed Pivot: (${this.formatNumber(unscaledRedClosedPoint.x)}, ${this.formatNumber(unscaledRedClosedPoint.y)}) ${units}\n`;
-        text += `Blue Closed Pivot: (${this.formatNumber(unscaledBlueClosedPoint.x)}, ${this.formatNumber(unscaledBlueClosedPoint.y)}) ${units}\n\n`;
-    
-        
-        text += "ROD LENGTHS\n";
-        text += "-----------\n";
-        text += `Red Rod: ${this.formatNumber(redRodLength / this.scaleFactor)} ${units}\n`;
-        text += `Blue Rod: ${this.formatNumber(blueRodLength / this.scaleFactor)} ${units}\n\n`;
-        
-        text += "MANUFACTURING NOTES\n";
-        text += "------------------\n";
-        text += `- STL files are scaled to ${units} units\n`;
-        text += `- Pin diameters are fixed at ${this.shortPinDiameter}mm (short) and ${this.tallPinBaseDiameter}mm (tall base)\n`;
-        text += `- Link thickness is ${this.linkThickness}mm\n`;
-        text += `- Box and lid thickness is ${this.boxThickness}mm\n`;
-        text += `- Hole diameter includes ${this.axleTolerance}mm tolerance for fit\n`;
-        
-        return text;
-    }
-    
-    // Helper to calculate distance between two points
-    calculateDistance(point1, point2) {
-        if (!point1 || !point2) return 0;
-        const dx = point2.x - point1.x;
-        const dy = point2.y - point1.y;
-        return Math.sqrt(dx * dx + dy * dy);
-    }
-    
-    // Helper to format a number to 3 decimal places
-    formatNumber(num) {
-        return Number(num).toFixed(3);
-    }
-    
-    // Helper to unscale a point (if not already defined)
-    unscalePoint(point) {
-        if (!point) return null;
-        return {
-            x: point.x / (this.scaleFactor || 1),
-            y: point.y / (this.scaleFactor || 1)
-        };
+        return [
+            ...templateGenerator.getMeasurementLines(),
+            '',
+            ...notes,
+            '',
+            `Generated: ${dateStr}`,
+            `Design: ${window.location.href}`,
+            ''
+        ].join('\n');
     }
     
     // Custom STL serializer based on JSCAD's STL serializer

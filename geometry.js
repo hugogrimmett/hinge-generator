@@ -1,3 +1,5 @@
+// Names: in the page, "Depth" is width here (front to back of the box) and "Lid depth" is depth.
+// The URL keys use the names in this file, so links keep working.
 class BoxGeometry {
     constructor(height, width, depth, angle, gap) {
         // Box dimensions
@@ -25,197 +27,30 @@ class BoxGeometry {
         this.redConstraintLine = null;
         this.blueConstraintLine = null;
         
-        // Animation state
+        // Animation state (the renderer drives the animation)
         this.isAnimating = false;
-        this.animationStartTime = null;
-        this.animationStartAngle = null;
-        this.lastFollowerChoice = null; // Store which intersection we're using
-        
+
         // Four-bar linkage solver
         this.fourBarConfig = null;
-        
+
         // Moving lid state
         this.movingLidVertices = null;
-        this.previousFollowerStart = null;
-        this.previousFollowerEnd = null;
-        
+
         // Link length constraint
         this.constrainLinkLengths = false;
-        
+
+        // Results of sweeping the linkage from closed to open, see getMotion()
+        this.motion = null;
+
         // Collision tracking
-        this.hasCollided = false;
-        this.collisionPixels = new Set();  // Store hit pixels
-        this.checkedPixels = new Set();    // Store all checked pixels
-        this.detectionGridSize = this.width / 100;  // 100 pixels across box width
-        this.edgeThreshold = 0.05;  // How close to consider a point "on edge"
-        this.totalCollisionPoints = new Set();  // Use Set to avoid duplicates
-        
+        this.detectionGridSize = Math.max(this.width, this.height) / 100;  // 100 pixels across the larger side
+        // How close to an edge counts as on it, relative to the box so it means the same in any unit
+        this.edgeThreshold = 0.001 * Math.max(this.height, this.width);
+
         // Initialize pivot points
         this.initializePivotPoints();
         this.updateConstraintLines();
         this.initializeFourBar();
-    }
-    
-    // Four-bar linkage solver
-    isValidConfiguration(inputFollower, inputGround, outputGround, inputLength, followerLength, outputLength) {
-        // Check if input bar length is maintained
-        const currentInputLength = this.distance(inputFollower, inputGround);
-        if (Math.abs(currentInputLength - inputLength) > 0.1) {
-            return false;
-        }
-        
-        // Check if configuration is possible (triangle inequality)
-        const rightToInput = this.distance(inputFollower, outputGround);
-        
-        // Sum of follower and output must be >= distance between their pivots
-        if (rightToInput > followerLength + outputLength) {
-            return false;
-        }
-        
-        // Difference of follower and output must be <= distance between their pivots
-        if (rightToInput < Math.abs(followerLength - outputLength)) {
-            return false;
-        }
-        
-        return true;
-    }
-    
-    circleIntersection(jointA, jointB, lengthA, lengthB) {
-        const dx = jointB.x - jointA.x;
-        const dy = jointB.y - jointA.y;
-        const d = Math.sqrt(dx * dx + dy * dy);
-        
-        // Check if circles are too far apart or too close
-        if (d > lengthA + lengthB || d < Math.abs(lengthA - lengthB)) {
-            return [];
-        }
-        
-        // Check if circles are coincident
-        if (d < 1e-10 && Math.abs(lengthA - lengthB) < 1e-10) {
-            return [];
-        }
-        
-        const a = (lengthA * lengthA - lengthB * lengthB + d * d) / (2 * d);
-        const h = Math.sqrt(Math.max(0, lengthA * lengthA - a * a));  // Use max to avoid negative sqrt
-        
-        const x2 = jointA.x + (dx * a) / d;
-        const y2 = jointA.y + (dy * a) / d;
-        
-        const rx = -dy * (h / d);
-        const ry = dx * (h / d);
-        
-        return [
-            {x: x2 + rx, y: y2 + ry},
-            {x: x2 - rx, y: y2 - ry}
-        ];
-    }
-    
-    initializeFourBar() {
-        // Don't initialize four-bar linkage until animation starts
-        this.fourBarConfig = null;
-        this.movingLidVertices = null;
-    }
-    
-    updateFourBarPosition(angle) {
-        if (!this.fourBarConfig) return false;
-        
-        // Store previous follower positions before updating
-        const oldPoints = this.getFourBarPoints();
-        this.previousFollowerStart = {...oldPoints.redClosed};
-        this.previousFollowerEnd = {...oldPoints.blueClosed};
-
-        // Store current state
-        const prevConfig = { ...this.fourBarConfig };
-        
-        // Update input angle
-        this.fourBarConfig.inputAngle = angle;
-        
-        // Calculate new input follower position
-        this.fourBarConfig.inputFollower = {
-            x: this.fourBarConfig.inputGround.x + Math.cos(angle) * this.fourBarConfig.inputLength,
-            y: this.fourBarConfig.inputGround.y + Math.sin(angle) * this.fourBarConfig.inputLength
-        };
-        
-        // Find intersection of follower and output circles
-        const intersections = this.circleIntersection(
-            this.fourBarConfig.inputFollower,
-            this.fourBarConfig.outputGround,
-            this.fourBarConfig.followerLength,
-            this.fourBarConfig.outputLength
-        );
-        
-        if (intersections.length === 0) {
-            // No valid configuration - revert
-            this.fourBarConfig = prevConfig;
-            return false;
-        }
-        
-        // Choose intersection closest to previous output end
-        const [pos1, pos2] = intersections;
-        if (prevConfig.outputFollower) {
-            const d1 = this.distance(pos1, prevConfig.outputFollower);
-            const d2 = this.distance(pos2, prevConfig.outputFollower);
-            this.fourBarConfig.outputFollower = d1 < d2 ? pos1 : pos2;
-            this.lastFollowerChoice = d1 < d2 ? 0 : 1; // Store which intersection we chose
-        } else if (this.lastFollowerChoice !== null) {
-            // Use last known choice if available
-            this.fourBarConfig.outputFollower = intersections[this.lastFollowerChoice];
-        } else {
-            // If no previous position, maintain current config
-            this.fourBarConfig.outputFollower = this.fourBarConfig.config === 1 ?
-                (pos1.y > this.fourBarConfig.inputFollower.y ? pos1 : pos2) :
-                (pos1.y <= this.fourBarConfig.inputFollower.y ? pos1 : pos2);
-            // Store initial choice
-            this.lastFollowerChoice = this.fourBarConfig.outputFollower === pos1 ? 0 : 1;
-        }
-        
-        // Create some vectors to help with the transformation
-        // Let C (Closed) be the vector from redClosed to blueClosed
-        const C = math.matrix([this.blueClosedPoint.x - this.redClosedPoint.x, this.blueClosedPoint.y - this.redClosedPoint.y]);
-        const Chat = math.divide(C, math.norm(C));
-        
-        // Let F (Follower) be the vector from followerStart to followerEnd
-        const F = math.matrix([this.fourBarConfig.outputFollower.x - this.fourBarConfig.inputFollower.x, 
-                             this.fourBarConfig.outputFollower.y - this.fourBarConfig.inputFollower.y]);
-        const Fhat = math.divide(F, math.norm(F));
-
-        const x1 = C.get([0]);
-        const y1 = C.get([1]);
-        const x2 = F.get([0]);
-        const y2 = F.get([1]);
-        
-        // let theta be the angle between C and F
-        const cos_theta = math.dot(Chat, Fhat);
-        const sin_theta = (x1*y2 - y1*x2) / (math.norm(C) * math.norm(F));
-
-        // Compute translation vector
-        const translation = [this.fourBarConfig.inputFollower.x - (this.redClosedPoint.x * cos_theta - this.redClosedPoint.y * sin_theta),
-            this.fourBarConfig.inputFollower.y - (this.redClosedPoint.x * sin_theta +this.redClosedPoint.y * cos_theta)]
-
-        // Compute transformation from previous to new follower position
-        const transform = math.matrix([[cos_theta, -sin_theta, translation[0]], 
-            [sin_theta, cos_theta, translation[1]], 
-            [0, 0, 1]]);
-        
-        // Transform previous moving lid vertices to new position
-        this.movingLidVertices = this.transformPoints(transform, this.getClosedLidVertices());
-        
-        // Verify lengths are maintained with 1% tolerance
-        const newInputLength = this.distance(this.fourBarConfig.inputGround, this.fourBarConfig.inputFollower);
-        const newFollowerLength = this.distance(this.fourBarConfig.inputFollower, this.fourBarConfig.outputFollower);
-        const newOutputLength = this.distance(this.fourBarConfig.outputGround, this.fourBarConfig.outputFollower);
-        
-        const inputError = Math.abs(newInputLength - this.fourBarConfig.inputLength) / this.fourBarConfig.inputLength;
-        const followerError = Math.abs(newFollowerLength - this.fourBarConfig.followerLength) / this.fourBarConfig.followerLength;
-        const outputError = Math.abs(newOutputLength - this.fourBarConfig.outputLength) / this.fourBarConfig.outputLength;
-        
-        if (inputError > 0.01 || followerError > 0.01 || outputError > 0.01) {
-            // Lengths not maintained within 1% - revert
-            this.fourBarConfig = prevConfig;
-            return false;
-        }
-        
-        return true;
     }
     
     circleIntersection(c1, c2, r1, r2) {
@@ -246,6 +81,75 @@ class BoxGeometry {
             {x: x2 + rx, y: y2 + ry},
             {x: x2 - rx, y: y2 - ry}
         ];
+    }
+    
+    initializeFourBar() {
+        // Don't initialize four-bar linkage until animation starts
+        this.fourBarConfig = null;
+        this.movingLidVertices = null;
+    }
+    
+    updateFourBarPosition(angle) {
+        if (!this.fourBarConfig) return false;
+        
+        // Store current state
+        const prevConfig = { ...this.fourBarConfig };
+        
+        // Update input angle
+        this.fourBarConfig.inputAngle = angle;
+        
+        // Calculate new input follower position
+        this.fourBarConfig.inputFollower = {
+            x: this.fourBarConfig.inputGround.x + Math.cos(angle) * this.fourBarConfig.inputLength,
+            y: this.fourBarConfig.inputGround.y + Math.sin(angle) * this.fourBarConfig.inputLength
+        };
+        
+        // Find intersection of follower and output circles
+        const intersections = this.circleIntersection(
+            this.fourBarConfig.inputFollower,
+            this.fourBarConfig.outputGround,
+            this.fourBarConfig.followerLength,
+            this.fourBarConfig.outputLength
+        );
+        
+        if (intersections.length === 0) {
+            // No valid configuration - revert
+            this.fourBarConfig = prevConfig;
+            return false;
+        }
+        
+        // Choose intersection closest to previous output end, which keeps the linkage on one branch
+        const [pos1, pos2] = intersections;
+        const d1 = this.distance(pos1, prevConfig.outputFollower);
+        const d2 = this.distance(pos2, prevConfig.outputFollower);
+        this.fourBarConfig.outputFollower = d1 < d2 ? pos1 : pos2;
+        
+        // Move the closed lid rigidly so its pivots land on the new follower positions
+        const toMovingLid = this.getLidTransform(this.fourBarConfig.inputFollower, this.fourBarConfig.outputFollower);
+        this.movingLidVertices = this.getClosedLidVertices().map(toMovingLid);
+        
+        return true;
+    }
+    
+    // The rigid motion that takes the closed lid to the position where its red and blue
+    // pivots are at redPivot and bluePivot
+    getLidTransform(redPivot, bluePivot) {
+        const cx = this.blueClosedPoint.x - this.redClosedPoint.x;
+        const cy = this.blueClosedPoint.y - this.redClosedPoint.y;
+        const fx = bluePivot.x - redPivot.x;
+        const fy = bluePivot.y - redPivot.y;
+        const lengths = Math.hypot(cx, cy) * Math.hypot(fx, fy);
+        const cos = (cx * fx + cy * fy) / lengths;
+        const sin = (cx * fy - cy * fx) / lengths;
+        
+        return (p) => {
+            const x = p.x - this.redClosedPoint.x;
+            const y = p.y - this.redClosedPoint.y;
+            return {
+                x: redPivot.x + x * cos - y * sin,
+                y: redPivot.y + x * sin + y * cos
+            };
+        };
     }
     
     // Helper to calculate distance between two points
@@ -432,22 +336,6 @@ class BoxGeometry {
         };
     }
     
-    // Get four-bar linkage points
-    getFourBarPoints() {
-        if (!this.fourBarConfig) return null;
-        
-        return {
-            redBox: this.fourBarConfig.inputGround,
-            redClosed: this.redClosedPoint,  
-            blueClosed: this.blueClosedPoint,  
-            blueBox: this.fourBarConfig.outputGround,
-            follower: {
-                start: this.fourBarConfig.inputFollower,
-                end: this.fourBarConfig.outputFollower
-            }
-        };
-    }
-    
     // Get four-bar configuration without modifying state
     getFourBarConfig() {
         return {
@@ -464,9 +352,7 @@ class BoxGeometry {
             inputAngle: Math.atan2(
                 this.redClosedPoint.y - this.redBoxPoint.y,
                 this.redClosedPoint.x - this.redBoxPoint.x
-            ),
-            // Store configuration (above/below input link)
-            config: this.blueClosedPoint.y > this.redClosedPoint.y ? 1 : 0
+            )
         };
     }
     
@@ -480,7 +366,6 @@ class BoxGeometry {
                 other: this.blueClosedPoint,
                 otherBox: this.blueBoxPoint,
                 updateOpen: () => this.updateRedOpenPoint(),
-                constraintLine: this.redConstraintLine,
                 updateBox: (p) => { this.redBoxPoint = p; }
             },
             blueClosed: {
@@ -489,7 +374,6 @@ class BoxGeometry {
                 other: this.redClosedPoint,
                 otherBox: this.redBoxPoint,
                 updateOpen: () => this.updateBlueOpenPoint(),
-                constraintLine: this.blueConstraintLine,
                 updateBox: (p) => { this.blueBoxPoint = p; }
             }
         };
@@ -497,13 +381,13 @@ class BoxGeometry {
         const current = points[type];
         if (!current) return;
         
-        // Store current positions
-        const prevBoxPoint = { ...current.box };
+        // Store current positions for potential rollback
+        const previous = this.savePivots();
         
         // Constrain to lid boundaries - if outside, snap to nearest point on lid
         const lidVertices = this.getClosedLidVertices();
         let targetPoint = point;
-        if (!this.isPointInPolygon(point, lidVertices)) {
+        if (!this.isPointInOrOnPolygon(point, lidVertices)) {
             targetPoint = this.findNearestPointInPolygon(point, lidVertices);
         }
         
@@ -524,9 +408,9 @@ class BoxGeometry {
         // update constraints
         this.updateConstraintLines();
         
-        // Project box point onto perpendicular line through COR
+        // Project box point onto perpendicular line through COR, using the line just updated
         const center = this.centerOfRotation;
-        const line = current.constraintLine;
+        const line = type === 'redClosed' ? this.redConstraintLine : this.blueConstraintLine;
         const dist = this.distance(current.box, center);
         
         // Try both sides of the perpendicular line and keep the one closer to current position
@@ -552,29 +436,13 @@ class BoxGeometry {
         current.updateOpen();
         this.updateConstraintLines();
         
-        // If link lengths should be constrained, update other points to match
+        // If link lengths should be constrained, make the other rod match this one,
+        // or failing that this rod match the other one; otherwise undo the move
         if (this.constrainLinkLengths) {
-            const newLength = this.distance(bestPoint, targetPoint);
-        
-            // Try to adjust other points to match new length while staying in bounds
-            const result = this.adjustPointWithConstraints(
-                current.other,
-                current.otherBox,
-                newLength,
-                lidVertices
-            );
-            
-            if (result) {
-                if (type === 'redClosed') {
-                    this.blueClosedPoint = result.openPoint;
-                    this.blueBoxPoint = result.boxPoint;
-                    this.updateBlueOpenPoint();
-                } else {
-                    this.redClosedPoint = result.openPoint;
-                    this.redBoxPoint = result.boxPoint;
-                    this.updateRedOpenPoint();
-                }
-                this.updateConstraintLines();
+            const color = type === 'redClosed' ? 'red' : 'blue';
+            const otherColor = color === 'red' ? 'blue' : 'red';
+            if (!this.matchLinkLength(otherColor) && !this.matchLinkLength(color)) {
+                this.restorePivots(previous);
             }
         }
     }
@@ -594,17 +462,13 @@ class BoxGeometry {
             closed: this.redClosedPoint,
             constraintLine: this.redConstraintLine,
             updateBox: (p) => { this.redBoxPoint = p; },
-            updateOpen: () => { this.updateRedOpenPoint(); },
-            other: this.blueClosedPoint,
-            otherBox: this.blueBoxPoint
+            updateOpen: () => { this.updateRedOpenPoint(); }
         } : {
             box: this.blueBoxPoint,
             closed: this.blueClosedPoint,
             constraintLine: this.blueConstraintLine,
             updateBox: (p) => { this.blueBoxPoint = p; },
-            updateOpen: () => { this.updateBlueOpenPoint(); },
-            other: this.redClosedPoint,
-            otherBox: this.redBoxPoint
+            updateOpen: () => { this.updateBlueOpenPoint(); }
         };
         
         // Project point onto constraint line
@@ -625,9 +489,22 @@ class BoxGeometry {
         
         // Project the point onto the perpendicular line
         const newBoxPoint = this.projectPointOntoLineSegment(point, perpStart, perpEnd);
+        
+        // Store current positions for potential rollback
+        const previous = this.savePivots();
+        
+        // Update the box point position
         current.updateBox(newBoxPoint);
         current.updateOpen();
         this.updateConstraintLines();
+        
+        // If link lengths should be constrained, make the other rod match this one; otherwise undo the move
+        if (this.constrainLinkLengths) {
+            const otherColor = type === 'redBox' ? 'blue' : 'red';
+            if (!this.matchLinkLength(otherColor)) {
+                this.restorePivots(previous);
+            }
+        }
     }
     
     moveRedBoxPoint(point) {
@@ -723,74 +600,6 @@ class BoxGeometry {
         return this.centerOfRotation;
     }
     
-    // Animation methods
-    startAnimation() {
-        const range = this.getValidAngleRange();
-        this.isAnimating = true;
-        this.animationStartTime = Date.now();
-        // Always start from closed position (range.start)
-        this.animationStartAngle = range.start;
-        
-        // Initialize four-bar linkage
-        this.fourBarConfig = this.getFourBarConfig();
-        
-        // Initialize moving lid with closed lid vertices
-        this.movingLidVertices = this.getClosedLidVertices();
-        
-        const points = this.getFourBarPoints();
-        this.previousFollowerStart = {...points.redClosed};
-        this.previousFollowerEnd = {...points.blueClosed};
-        
-        // Initialize in closed position
-        this.updateFourBarPosition(range.start);
-    }
-    
-    stopAnimation() {
-        this.isAnimating = false;
-    }
-    
-    updateAnimation() {
-        if (!this.isAnimating || !this.fourBarConfig) return;
-        
-        const range = this.getValidAngleRange();
-        const elapsedTime = Date.now() - this.animationStartTime;
-        const angularSpeed = Math.PI / 2;  // π/2 radians per second
-        const totalAngle = Math.abs(range.end - range.start);
-        const cycleDuration = totalAngle / angularSpeed * 1000; // Duration in ms
-        
-        // Normalize elapsed time to current cycle
-        const normalizedTime = elapsedTime % cycleDuration;
-        // Calculate progress (0 to 1)
-        const progress = normalizedTime / cycleDuration;
-        
-        // Interpolate between start and end angles
-        const newAngle = range.start - (progress * totalAngle);
-        
-        // Try to update position
-        if (!this.updateFourBarPosition(newAngle)) {
-            // If update fails, stop animation
-            this.isAnimating = false;
-        }
-    }
-    
-    // Get all points for visualization
-    getPoints() {
-        return {
-            redBox: this.redBoxPoint,
-            redClosed: this.redClosedPoint,
-            redOpen: this.redOpenPoint,
-            blueBox: this.blueBoxPoint,
-            blueClosed: this.blueClosedPoint,
-            blueOpen: this.blueOpenPoint
-        };
-    }
-
-    // Get shortest distance from point (x0,y0) to line passing through points (x1,y1) and (x2,y2)
-    getDistanceFromPointToLine(point, line_a, line_b) {
-        const distance = Math.abs((line_b.y - line_a.y) * point.x - (line_b.x - line_a.x) * point.y + (line_b.x * line_a.y - line_a.x * line_b.y)) / Math.sqrt((line_b.y - line_a.y) ** 2 + (line_b.x - line_a.x) ** 2);
-        return distance;
-    }
-
     // Helper function to calculate distance from a point to a line segment
     getDistanceFromPointToLineSegment(point, lineStart, lineEnd) {
         const A = point.x - lineStart.x;
@@ -824,48 +633,37 @@ class BoxGeometry {
         return Math.sqrt(dx * dx + dy * dy);
     }
     
-    getConstraintDotProducts() {
-        const center = this.getCenterOfRotation();
-        if (!center || !this.redConstraintLine || !this.blueConstraintLine) return null;
-
-        // Calculate the distance from each box pivot to the center of rotation
-        const redDistance = this.distance(this.redBoxPoint, center);
-        const blueDistance = this.distance(this.blueBoxPoint, center);
-        
-        return { 
-            redDistance, 
-            blueDistance, 
-            center 
-        };
+    // Point strictly inside a polygon: points within edgeThreshold of an edge count as outside.
+    // Used for collisions, so the edge the lid shares with the box doesn't count as overlap.
+    isPointInPolygon(point, vertices) {
+        return this.isRayCastInside(point, vertices) && this.distanceToPolygonEdge(point, vertices) >= this.edgeThreshold;
     }
     
-    // Point in polygon test (ray casting algorithm)
-    isPointInPolygon(point, vertices) {
+    // Point inside a polygon or on its edge, within edgeThreshold. Used for pivots, which may sit on an edge.
+    isPointInOrOnPolygon(point, vertices) {
+        return this.isRayCastInside(point, vertices) || this.distanceToPolygonEdge(point, vertices) < this.edgeThreshold;
+    }
+    
+    isRayCastInside(point, vertices) {
         let inside = false;
-        let minDistance = Infinity;
-
-        for (let i = 0; i < vertices.length; i++) {
-            const j = (i + 1) % vertices.length;
+        for (let i = 0, j = vertices.length - 1; i < vertices.length; j = i++) {
             const vi = vertices[i];
             const vj = vertices[j];
-
-            // Check if point is on this edge
-            const distance = this.getDistanceFromPointToLine(point, vi, vj);
-            minDistance = Math.min(minDistance, distance);
-
-            // Ray casting algorithm (more robust version)
             if (((vi.y > point.y) !== (vj.y > point.y)) &&
                 (point.x < (vj.x - vi.x) * (point.y - vi.y) / (vj.y - vi.y) + vi.x)) {
                 inside = !inside;
             }
         }
-
-        // Consider points very close to edges as outside
-        if (minDistance < this.edgeThreshold) {
-            return false;
-        }
-
         return inside;
+    }
+    
+    distanceToPolygonEdge(point, vertices) {
+        let minDistance = Infinity;
+        for (let i = 0; i < vertices.length; i++) {
+            const distance = this.getDistanceFromPointToLineSegment(point, vertices[i], vertices[(i + 1) % vertices.length]);
+            minDistance = Math.min(minDistance, distance);
+        }
+        return minDistance;
     }
     
     getValidAngleRange() {
@@ -917,26 +715,42 @@ class BoxGeometry {
     }
     
     isValidRangeReachable() {
+        return this.getMotion().reachable;
+    }
+    
+    // Sweep the linkage from closed to open once and keep the results until a dimension or pivot
+    // changes. The validity check, the warnings and the downloads all read from this, so they
+    // don't depend on the animation having run.
+    getMotion() {
+        const key = JSON.stringify([
+            this.height, this.width, this.depth, this.closedAngle, this.gap,
+            this.redBoxPoint, this.blueBoxPoint, this.redClosedPoint, this.blueClosedPoint
+        ]);
+        if (!this.motion || this.motion.key !== key) {
+            this.motion = { key, ...this.sweepMotion() };
+        }
+        return this.motion;
+    }
+    
+    sweepMotion() {
         const range = this.getValidAngleRange();
-        
-        // Get temporary four-bar config for validation
         const fb = this.getFourBarConfig();
-        const prevConfig = { ...fb };
-        
-        // Check angles at regular intervals
-        const numSteps = 360;  // Check every 1 degrees
+        const numSteps = 360;  // Check every 1 degrees or less
         const angleStep = (range.start - range.end) / numSteps;
+        
+        // Lid pivot positions at each step. Follow the blue lid pivot by continuity, as the
+        // animation does, so we stay on one branch of the linkage
+        const positions = [];
+        let outputFollower = fb.outputFollower;
+        let reachable = true;
         
         for (let i = 0; i <= numSteps; i++) {
             const angle = range.start - i * angleStep;
-            
-            // Update input follower position
             const inputFollower = {
                 x: fb.inputGround.x + Math.cos(angle) * fb.inputLength,
                 y: fb.inputGround.y + Math.sin(angle) * fb.inputLength
             };
             
-            // Check if circles intersect at this angle
             const intersections = this.circleIntersection(
                 inputFollower,
                 fb.outputGround,
@@ -945,11 +759,90 @@ class BoxGeometry {
             );
             
             if (intersections.length === 0) {
-                return false;
+                reachable = false;
+                break;
             }
+            
+            const [pos1, pos2] = intersections;
+            outputFollower = this.distance(pos1, outputFollower) < this.distance(pos2, outputFollower) ? pos1 : pos2;
+            positions.push({ red: inputFollower, blue: outputFollower });
         }
         
-        return true;
+        // The open position can be on the other branch of the linkage, which a rigid linkage
+        // can't move to, so check the lid actually finishes in the open position
+        const tolerance = 0.01 * Math.max(this.height, this.width);
+        reachable = reachable && this.distance(outputFollower, this.blueOpenPoint) < tolerance;
+        
+        // Closest the lower rod comes to the other rod's pivots, whose tall pins it has to pass
+        const lower = this.getLowerRodColor();
+        const upper = lower === 'red' ? 'blue' : 'red';
+        let lowerRodClearance = Infinity;
+        for (const pos of positions) {
+            const rod = [this[lower + 'BoxPoint'], pos[lower]];
+            lowerRodClearance = Math.min(
+                lowerRodClearance,
+                this.getDistanceFromPointToLineSegment(pos[upper], ...rod),
+                this.getDistanceFromPointToLineSegment(this[upper + 'BoxPoint'], ...rod)
+            );
+        }
+        
+        return { reachable, range, angleStep, positions, lowerRodClearance };
+    }
+    
+    // Grid points where the moving lid overlaps the box at some point of the motion, as "x,y" strings.
+    // Worked out on first use, as it is the slowest part of the sweep.
+    getCollisionPoints() {
+        const motion = this.getMotion();
+        if (motion.collisionPoints) return motion.collisionPoints;
+        
+        const points = new Set();
+        const collidingSteps = [];
+        const boxVertices = this.getBoxVertices();
+        const closedLid = this.getClosedLidVertices();
+        const step = this.detectionGridSize;
+        const maxI = Math.floor(this.width / step + 1e-9);
+        const maxJ = Math.floor(this.height / step + 1e-9);
+        
+        for (const pos of motion.positions) {
+            const lid = closedLid.map(this.getLidTransform(pos.red, pos.blue));
+            const bounds = this.getBoundingBox(lid);
+            let colliding = false;
+            
+            // Only grid points inside the box's bounds and the lid's bounding box can be in both
+            for (let i = Math.max(0, Math.ceil(bounds.minX / step)); i <= Math.min(maxI, Math.floor(bounds.maxX / step)); i++) {
+                for (let j = Math.max(0, Math.ceil(bounds.minY / step)); j <= Math.min(maxJ, Math.floor(bounds.maxY / step)); j++) {
+                    const point = { x: i * step, y: j * step };
+                    if (this.isPointInPolygon(point, lid) && this.isPointInPolygon(point, boxVertices)) {
+                        points.add(`${point.x},${point.y}`);
+                        colliding = true;
+                    }
+                }
+            }
+            collidingSteps.push(colliding);
+        }
+        
+        motion.collisionPoints = points;
+        motion.collidingSteps = collidingSteps;
+        return points;
+    }
+    
+    // Whether the lid overlaps the box with the red rod at this angle
+    isCollidingAtAngle(angle) {
+        this.getCollisionPoints();
+        const { range, angleStep, collidingSteps } = this.motion;
+        const index = Math.round((range.start - angle) / angleStep);
+        return Boolean(collidingSteps[Math.max(0, Math.min(collidingSteps.length - 1, index))]);
+    }
+    
+    // The rod whose lid pivot is higher sits next to the box and lid on short pins; the other
+    // rod rides above it on tall pins. The STL files, the warnings and the clearance check all use this.
+    getLowerRodColor() {
+        return this.redClosedPoint.y > this.blueClosedPoint.y ? 'red' : 'blue';
+    }
+    
+    // Box pivots outside the box outline (or on its edge) need an arm or bracket to hold them
+    isBoxPivotOutside(color) {
+        return !this.isPointInPolygon(this[color + 'BoxPoint'], this.getBoxVertices());
     }
     
     // Get relative position of box pivots along their constraint lines
@@ -1025,53 +918,17 @@ class BoxGeometry {
         this.initializeFourBar();
     }
     
-    // Try to preserve a lid pivot point by maintaining its relative position in the lid
+    // Keep a lid pivot where it was if it is still on the lid, otherwise move it to the nearest point on the lid
     tryPreserveLidPivot(color, prevPoint) {
         const lidVertices = this.getClosedLidVertices();
+        const point = this.isPointInOrOnPolygon(prevPoint, lidVertices) ?
+            prevPoint : this.findNearestPointInPolygon(prevPoint, lidVertices);
         
-        // If point is still in lid polygon, keep it exactly where it is
-        if (this.isPointInPolygon(prevPoint, lidVertices)) {
-            if (color === 'red') {
-                this.redClosedPoint = prevPoint;
-                this.updateRedOpenPoint();
-            } else {
-                this.blueClosedPoint = prevPoint;
-                this.updateBlueOpenPoint();
-            }
-            return;
-        }
-        
-        // Point is outside lid - calculate its relative position within the lid's bounding box
-        const bounds = this.getBoundingBox(lidVertices);
-        const relX = (prevPoint.x - bounds.minX) / (bounds.maxX - bounds.minX);
-        const relY = (prevPoint.y - bounds.minY) / (bounds.maxY - bounds.minY);
-        
-        // Apply these relative coordinates to new lid bounds
-        const newBounds = this.getBoundingBox(this.getClosedLidVertices());
-        const newPoint = {
-            x: newBounds.minX + relX * (newBounds.maxX - newBounds.minX),
-            y: newBounds.minY + relY * (newBounds.maxY - newBounds.minY)
-        };
-        
-        // If new point is not in lid, find nearest point on lid boundary
-        if (!this.isPointInPolygon(newPoint, lidVertices)) {
-            const nearestPoint = this.findNearestPointInPolygon(newPoint, lidVertices);
-            if (color === 'red') {
-                this.redClosedPoint = nearestPoint;
-                this.updateRedOpenPoint();
-            } else {
-                this.blueClosedPoint = nearestPoint;
-                this.updateBlueOpenPoint();
-            }
-            return;
-        }
-        
-        // Use the new point that maintains relative position
         if (color === 'red') {
-            this.redClosedPoint = newPoint;
+            this.redClosedPoint = point;
             this.updateRedOpenPoint();
         } else {
-            this.blueClosedPoint = newPoint;
+            this.blueClosedPoint = point;
             this.updateBlueOpenPoint();
         }
     }
@@ -1177,237 +1034,63 @@ class BoxGeometry {
         };
     }
 
-    // Check for current collision (for moving lid color)
-    findCurrentCollision() {
-        if (!this.movingLidVertices) return false;
-        
-        const boxVertices = this.getBoxVertices();
-        const lidVertices = this.movingLidVertices;
-
-        // Clear only checked pixels for visualization
-        this.checkedPixels.clear();
-        this.hasCollided = false;  // Reset current frame collision state
-
-        // Check grid of points over the entire box area
-        for (let x = 0; x <= this.width; x += this.detectionGridSize) {
-            for (let y = 0; y <= this.height; y += this.detectionGridSize) {
-                const point = {x, y};
-                this.checkedPixels.add(`${x},${y}`);  // Add to checked pixels
-                
-                // Check if point is inside both polygons
-                const inBox = this.isPointInPolygon(point, boxVertices);
-                const inLid = this.isPointInPolygon(point, lidVertices);
-                
-                if (inBox && inLid) {
-                    // Add to total collision points and mark collision
-                    this.totalCollisionPoints.add(`${x},${y}`);
-                    this.hasCollided = true;
-                }
-            }
-        }
-        
-        return this.hasCollided;
-    }
-
-    // Clear collision state
-    clearCollisionState() {
-        this.hasCollided = false;
-        this.totalCollisionPoints.clear();
-    }
-
-    // Line intersection helper
-    lineIntersection(p1, p2, p3, p4) {
-        const x1 = p1.x, y1 = p1.y;
-        const x2 = p2.x, y2 = p2.y;
-        const x3 = p3.x, y3 = p3.y;
-        const x4 = p4.x, y4 = p4.y;
-
-        const denominator = (x1 - x2) * (y3 - y4) - (y1 - y2) * (x3 - x4);
-        if (Math.abs(denominator) < 1e-10) return null;  // Lines are parallel
-
-        const t = ((x1 - x3) * (y3 - y4) - (y1 - y3) * (x3 - x4)) / denominator;
-        const u = -((x1 - x2) * (y1 - y3) - (y1 - y2) * (x1 - x3)) / denominator;
-
-        if (t >= 0 && t <= 1 && u >= 0 && u <= 1) {
-            return {
-                x: x1 + t * (x2 - x1),
-                y: y1 + t * (y2 - y1)
-            };
-        }
-        return null;  // Segments don't intersect
-    }
-
-    // Point in polygon test (ray casting algorithm)
-    isPointInPolygon(point, vertices) {
-        let inside = false;
-        let minDistance = Infinity;
-
-        for (let i = 0; i < vertices.length; i++) {
-            const j = (i + 1) % vertices.length;
-            const vi = vertices[i];
-            const vj = vertices[j];
-
-            // Check if point is on this edge
-            const distance = this.getDistanceFromPointToLine(point, vi, vj);
-            minDistance = Math.min(minDistance, distance);
-
-            // Ray casting algorithm (more robust version)
-            if (((vi.y > point.y) !== (vj.y > point.y)) &&
-                (point.x < (vj.x - vi.x) * (point.y - vi.y) / (vj.y - vi.y) + vi.x)) {
-                inside = !inside;
-            }
-        }
-
-        // Consider points very close to edges as outside
-        if (minDistance < this.edgeThreshold) {
-            return false;
-        }
-
-        return inside;
-    }
-
-    // Check if point lies on line segment
-    isPointOnLineSegment(point, start, end) {
-        const d1 = Math.hypot(point.x - start.x, point.y - start.y);
-        const d2 = Math.hypot(point.x - end.x, point.y - end.y);
-        const lineLen = Math.hypot(end.x - start.x, end.y - start.y);
-        return Math.abs(d1 + d2 - lineLen) < 1e-10;
-    }
-
-    // Helper functions for homogeneous coordinates
-    toHomogeneous(point) {
-        return math.matrix([[point.x], [point.y], [1]]);
-    }
-
-    fromHomogeneous(vec) {
-        const arr = vec.toArray();
-        return {
-            x: arr[0][0] / arr[2][0],
-            y: arr[1][0] / arr[2][0]
-        };
-    }
-
-    makeTransform(rotation,translation) {
-        const cos = Math.cos(rotation);
-        const sin = Math.sin(rotation);
-        return math.matrix([
-            [cos, -sin, translation[0]],
-            [sin,  cos, translation[1]],
-            [0,    0,   1]
-        ]);
-    }
-
-    transformPoint(matrix, point) {
-        const homogeneous = this.toHomogeneous(point);
-        const transformed = math.multiply(matrix, homogeneous);
-        return this.fromHomogeneous(transformed);
-    }
-
-    transformPoints(matrix, points) {
-        return points.map(p => this.transformPoint(matrix, p));
-    }
-    
     getMovingLidVertices() {
         return this.movingLidVertices;
     }
     
-    // Helper to find a valid point on a circle that lies within a polygon
-    findValidPointOnCircle(center, radius, polygon, preferredAngle = null) {
-        // If preferred angle is provided, try it first
-        if (preferredAngle !== null) {
-            const point = {
-                x: center.x + radius * Math.cos(preferredAngle),
-                y: center.y + radius * Math.sin(preferredAngle)
-            };
-            if (this.isPointInPolygon(point, polygon)) {
-                return point;
-            }
-        }
+    // Make one rod the same length as the other by moving its box pivot along its constraint line.
+    // With the closed pivot at distance r from the centre of rotation and the box pivot at signed
+    // distance s along the perpendicular line, the rod length is sqrt(r^2 + s^2), so s follows exactly.
+    // Returns false if the rod cannot be that short.
+    matchLinkLength(color) {
+        const other = color === 'red' ? 'blue' : 'red';
+        const targetLength = this.distance(this[other + 'BoxPoint'], this[other + 'ClosedPoint']);
+        const r = this.distance(this[color + 'ClosedPoint'], this.centerOfRotation);
         
-        // Try angles in increasing steps from the preferred angle
-        const angleStep = Math.PI / 180; // 1 degree steps
-        const maxSteps = 360; // Full circle
+        if (targetLength < r) return false;
         
-        const startAngle = preferredAngle || Math.atan2(polygon[0].y - center.y, polygon[0].x - center.x);
-        
-        for (let i = 1; i <= maxSteps; i++) {
-            // Try both clockwise and counterclockwise from the start angle
-            const angles = [
-                startAngle + i * angleStep,
-                startAngle - i * angleStep
-            ];
-            
-            for (const angle of angles) {
-                const point = {
-                    x: center.x + radius * Math.cos(angle),
-                    y: center.y + radius * Math.sin(angle)
-                };
-                
-                if (this.isPointInPolygon(point, polygon)) {
-                    return point;
-                }
-            }
-        }
-        
-        return null; // No valid point found
+        // Keep the box pivot on the same side of the centre of rotation
+        const side = this.getBoxPointDistance(color) < 0 ? -1 : 1;
+        this.setBoxPointFromDistance(color, side * Math.sqrt(targetLength ** 2 - r ** 2));
+        return true;
     }
     
-    // Helper to adjust a point to maintain link length and stay within bounds
-    adjustPointWithConstraints(closedPoint, boxPoint, targetLength, lidVertices) {
-        const center = this.centerOfRotation;
-        const constraintLine = boxPoint === this.redBoxPoint ? this.redConstraintLine : this.blueConstraintLine;
-        
-        // First try to maintain current box point position
-        const angle = Math.atan2(closedPoint.y - boxPoint.y, closedPoint.x - boxPoint.x);
-        const validClosedPoint = this.findValidPointOnCircle(boxPoint, targetLength, lidVertices, angle);
-        
-        if (validClosedPoint) {
-            return {
-                openPoint: validClosedPoint,
-                boxPoint: boxPoint
-            };
-        }
-        
-        // If that fails, try different positions along the constraint line
-        const currentDist = this.distance(boxPoint, center);
-        
-        // Try different distances from COR along constraint line
-        const stepSize = this.height / 50; // Small steps relative to box height
-        const maxSteps = 20; // Don't try too far
-        
-        for (let i = 0; i <= maxSteps; i++) {
-            // Try both directions from current position
-            const distances = [
-                currentDist + i * stepSize,
-                Math.max(0, currentDist - i * stepSize)
-            ];
-            
-            for (const dist of distances) {
-                // Try both sides of constraint line
-                const sides = [1, -1];
-                
-                for (const side of sides) {
-                    // Ensure box point stays on perpendicular line through COR
-                    const newBoxPoint = {
-                        x: center.x - constraintLine.perpX * dist * side,
-                        y: center.y - constraintLine.perpY * dist * side
-                    };
-                    
-                    // Try to find valid closed point with this box point
-                    const validClosedPoint = this.findValidPointOnCircle(newBoxPoint, targetLength, lidVertices, angle);
-                    
-                    if (validClosedPoint) {
-                        return {
-                            openPoint: validClosedPoint,
-                            boxPoint: newBoxPoint
-                        };
-                    }
-                }
+    // Make the rods the same length when the setting is switched on or the box changes. Tries matching
+    // either rod, first keeping each box pivot on its side of the centre of rotation, then flipping it,
+    // and prefers a result where the lid can still open. Returns false, changing nothing, if no rod can match.
+    equaliseLinkLengths() {
+        const original = this.savePivots();
+        let firstMatch = null;
+
+        for (const [color, flip] of [['blue', false], ['red', false], ['blue', true], ['red', true]]) {
+            this.restorePivots(original);
+            if (flip) {
+                this.setBoxPointFromDistance(color, -this.getBoxPointDistance(color));
             }
+            if (!this.matchLinkLength(color)) continue;
+            if (this.isValidRangeReachable()) return true;
+            firstMatch = firstMatch || this.savePivots();
         }
-        
-        // If all else fails, return null to indicate no valid solution
-        return null;
+
+        this.restorePivots(firstMatch || original);
+        return firstMatch !== null;
+    }
+
+    // Copy of the four pivot positions, for undoing a move
+    savePivots() {
+        return {
+            redBoxPoint: {...this.redBoxPoint},
+            blueBoxPoint: {...this.blueBoxPoint},
+            redClosedPoint: {...this.redClosedPoint},
+            blueClosedPoint: {...this.blueClosedPoint}
+        };
+    }
+    
+    restorePivots(saved) {
+        Object.assign(this, saved);
+        this.updateRedOpenPoint();
+        this.updateBlueOpenPoint();
+        this.updateConstraintLines();
     }
     
     // Get the signed distance of a box point along its constraint line
@@ -1446,5 +1129,47 @@ class BoxGeometry {
             this.blueBoxPoint = point;
             this.updateBlueOpenPoint();
         }
+    }
+
+    // Everything needed to build the hinge, for the template exports.
+    // All points are in the model frame: origin at the bottom-left corner of the box
+    // as drawn, x to the right (towards the back), y up. Lid pivots are also given
+    // relative to the top-left corner of the closed lid, so the lid can be marked out on its own.
+    getMeasurements() {
+        const lidCorner = {x: 0, y: this.height};
+        const fromLidCorner = (p) => ({
+            right: p.x - lidCorner.x,
+            down: lidCorner.y - p.y
+        });
+
+        return {
+            height: this.height,
+            width: this.width,
+            depth: this.depth,
+            angleDegrees: this.closedAngle * 180 / Math.PI,
+            gap: this.gap,
+            boxVertices: this.getBoxVertices(),
+            lidVertices: this.getClosedLidVertices(),
+            lidCorner,
+            pivots: {
+                red: {
+                    box: {...this.redBoxPoint},
+                    lid: {...this.redClosedPoint},
+                    lidFromCorner: fromLidCorner(this.redClosedPoint),
+                    boxPivotOutside: this.isBoxPivotOutside('red')
+                },
+                blue: {
+                    box: {...this.blueBoxPoint},
+                    lid: {...this.blueClosedPoint},
+                    lidFromCorner: fromLidCorner(this.blueClosedPoint),
+                    boxPivotOutside: this.isBoxPivotOutside('blue')
+                }
+            },
+            lowerRod: this.getLowerRodColor(),
+            rods: {
+                red: this.distance(this.redBoxPoint, this.redClosedPoint),
+                blue: this.distance(this.blueBoxPoint, this.blueClosedPoint)
+            }
+        };
     }
 }
