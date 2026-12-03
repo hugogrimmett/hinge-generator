@@ -19,7 +19,7 @@
     <title>Toolbox Hinge Generator</title>
     <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
     <script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js"></script>
-    <link rel="stylesheet" href="styles.css">
+    <link rel="stylesheet" href="styles.css?v=2026-12-03">
 
     <link rel="shortcut icon" href="../images/favicon-144x144.png" type="image/x-icon" />
     <link rel="apple-touch-icon" href="../images/apple-touch-icon.png">
@@ -173,13 +173,14 @@
                 </div>
             </div>
         </div>
-        <script src="geometry.js"></script>
-        <script src="renderer.js"></script>
+        <!-- Cloudflare caches these for 4 hours: change the version on each release so visitors get the new files -->
+        <script src="geometry.js?v=2026-12-03"></script>
+        <script src="renderer.js?v=2026-12-03"></script>
         <script src="thirdparty/jscad/modeling/dist/jscad-modeling.min.js"></script>
         <script src="https://cdnjs.cloudflare.com/ajax/libs/jszip/3.10.1/jszip.min.js"></script>
         <script src="https://cdnjs.cloudflare.com/ajax/libs/FileSaver.js/2.0.5/FileSaver.min.js"></script>
-        <script src="stl-generator.js"></script>
-        <script src="template-generator.js"></script>
+        <script src="stl-generator.js?v=2026-12-03"></script>
+        <script src="template-generator.js?v=2026-12-03"></script>
         <script>
             // Wait for DOM to be ready
             let boxRenderer;
